@@ -1,0 +1,3315 @@
+/* ============================================================
+ * FlashStar·闪电星 - 浏览器收藏夹整理工具
+ * Copyright (c) 2026 RobustBody
+ * Project: https://github.com/RobustBody
+ * ============================================================ */
+
+/* ============================================================
+   数据结构（JS 对象维护，方便后续迭代）
+   ------------------------------------------------------------
+   data = {
+     folders: [            // 文件夹树（一级）
+       {
+         id: "work",
+         name: "工作",
+         children: [       // 二级
+           {
+             id: "work-proj",
+             name: "项目",
+             children: [   // 三级
+               { id: "work-proj-active", name: "进行中", children: [] },
+               { id: "work-proj-done",   name: "已完成", children: [] }
+             ]
+           },
+           { id: "work-tools", name: "常用工具", children: [] }
+         ]
+       },
+       ...
+     ],
+     bookmarks: [          // 收藏链接（每个条目带 folderId）
+       { id: "bm1", name: "腾讯", url: "https://www.qq.com", folderId: "life" },
+       ...
+     ]
+   }
+   ============================================================ */
+const data = {
+  // 初始为空：页面打开时会自动从浏览器收藏夹读取真实数据。
+  folders: [],
+  bookmarks: [],
+  rootOrder: []   // 顶层（根目录视图）下文件夹+收藏的混合顺序；子目录顺序挂在各 folder.childOrder 上
+};
+
+/* ============================================================
+   子节点混合顺序：每个目录用一份 [folderId | bookmarkId, ...] 记录
+   文件夹与收藏交叉排列的先后顺序。folder.childOrder / data.rootOrder。
+   normalizeOrder 是安全网：任何遗漏维护的地方都能自动补齐，保证顺序表
+   始终覆盖当前实际子节点（新增追加到末尾、删除移除、其余保持）。
+   ============================================================ */
+const ROOT_ORDER_KEY = "__ROOT__";
+function orderKeyOf(folderId) { return folderId === null || folderId === undefined ? ROOT_ORDER_KEY : folderId; }
+function getOrderArr(folderId) {
+  if (folderId === null || folderId === undefined) {
+    if (!Array.isArray(data.rootOrder)) data.rootOrder = [];
+    return data.rootOrder;
+  }
+  const hit = findFolder(folderId);
+  if (!hit) return null;
+  if (!Array.isArray(hit.folder.childOrder)) hit.folder.childOrder = [];
+  return hit.folder.childOrder;
+}
+/** 安全网：让每个目录的顺序数组覆盖其全部实际子节点（文件夹在前追加 + 收藏在后追加，已有顺序不变） */
+function normalizeOrder() {
+  const allFolderIds = new Set();
+  const walk = list => (list || []).forEach(f => { allFolderIds.add(f.id); walk(f.children); });
+  walk(data.folders);
+  const ensure = (folderId, actualIds) => {
+    const arr = getOrderArr(folderId);
+    if (!arr) return;
+    const present = new Set(arr);
+    const kept = arr.filter(id => actualIds.has(id));      // 移除已删除的
+    actualIds.forEach(id => { if (!present.has(id)) kept.push(id); }); // 追加新增的
+    if (folderId === null || folderId === undefined) data.rootOrder = kept;
+    else {
+      const hit = findFolder(folderId);
+      if (hit) hit.folder.childOrder = kept;
+    }
+  };
+  // 顶层
+  const rootActual = new Set();
+  data.folders.forEach(f => rootActual.add(f.id));
+  data.bookmarks.filter(b => b.folderId === null || b.folderId === undefined).forEach(b => rootActual.add(b.id));
+  ensure(null, rootActual);
+  // 每个文件夹
+  const walkEnsure = list => (list || []).forEach(f => {
+    const actual = new Set();
+    (f.children || []).forEach(c => actual.add(c.id));
+    data.bookmarks.filter(b => b.folderId === f.id).forEach(b => actual.add(b.id));
+    ensure(f.id, actual);
+    walkEnsure(f.children);
+  });
+  walkEnsure(data.folders);
+}
+/** 把某子节点 id 插入目标目录顺序中的 beforeId 之前/之后；同目录重排先移除再插入 */
+function orderPlace(folderId, id, beforeId, before) {
+  const arr = getOrderArr(folderId);
+  if (!arr) return;
+  const clean = arr.filter(x => x !== id);
+  let idx = beforeId ? clean.indexOf(beforeId) : -1;
+  if (idx < 0) idx = clean.length;
+  clean.splice(before ? idx : idx + 1, 0, id);
+  if (folderId === null || folderId === undefined) data.rootOrder = clean;
+  else { const hit = findFolder(folderId); if (hit) hit.folder.childOrder = clean; }
+}
+/** 从所有顺序表中移除某 id（删除条目时用） */
+function orderRemoveId(id) {
+  if (Array.isArray(data.rootOrder)) data.rootOrder = data.rootOrder.filter(x => x !== id);
+  const walk = list => (list || []).forEach(f => {
+    if (Array.isArray(f.childOrder)) f.childOrder = f.childOrder.filter(x => x !== id);
+    walk(f.children);
+  });
+  walk(data.folders);
+}
+
+/* ============================================================
+   v3.0 浏览器收藏夹同步层（Manifest V3 / chrome.bookmarks）
+   ------------------------------------------------------------
+   - 扩展环境：打开页面自动读取浏览器收藏夹；所有改动差异同步写回。
+   - 内部 id 与 Chrome id 分离：内部 id 稳定，现有业务逻辑无需改动。
+   - 管理范围：浏览器「其他收藏夹」根节点下的全部内容。
+   - 直接双击 HTML（非扩展环境）：自动回退 localStorage，行为同 v2.3。
+   ============================================================ */
+const BM_DIRECT = (typeof chrome !== "undefined" && chrome.bookmarks) ? chrome.bookmarks : null;
+
+/**
+ * 部分浏览器内核只把 bookmarks 权限暴露给后台 service worker，
+ * 扩展页面里 chrome.bookmarks 是 undefined。此时改为经后台代理调用，
+ * 页面侧用法保持不变（bmCall 照旧）。
+ */
+function createBmProxy() {
+  const methods = ["getTree", "get", "getChildren", "getSubTree", "search",
+    "create", "update", "move", "remove", "removeTree"];
+  const proxy = {};
+  methods.forEach(method => {
+    proxy[method] = function (...args) {
+      const cb = typeof args[args.length - 1] === "function" ? args.pop() : null;
+      const task = chrome.runtime.sendMessage({ __bmCall: true, method, args })
+        .then(res => {
+          if (!res) throw new Error("后台无响应");
+          if (res.error) throw new Error(res.error);
+          return res.result;
+        });
+      if (cb) task.then(r => cb(r), () => cb(undefined));
+      return task;
+    };
+  });
+  return proxy;
+}
+
+const BM = BM_DIRECT || (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id ? createBmProxy() : null);
+const IS_EXTENSION = !!BM;
+
+/* 兼容未内置彩色 Emoji 字体的内核：统一用内联 SVG 图标，不依赖系统字体 */
+const ICONS = {
+  book: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#2f80ed" d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path fill="#fff" d="M8 8h7v2H8zm0 4h7v2H8z"/></svg>`,
+  folder: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#f5b301" d="M2 6.5A1.5 1.5 0 0 1 3.5 5h5.2l1.8 2h10A1.5 1.5 0 0 1 22 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 17.5z"/><path fill="#ffd257" d="M2 9.5h20v8A1.5 1.5 0 0 1 20.5 19h-17A1.5 1.5 0 0 1 2 17.5z"/></svg>`,
+  folderVirtual: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#6c8ebf" d="M3 5h6l2 2h10v12H3z"/><path fill="#9bb6d6" d="M3 9h18v10H3z"/></svg>`,
+  home: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#e67e22" d="M12 2 2 11h3v9h6v-6h2v6h6v-9h3z"/></svg>`,
+  globe: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="#e8edf3" stroke="#9aa7b4" stroke-width="1.4"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="#9aa7b4" stroke-width="1.2"/></svg>`,
+  pin: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#e74c3c" d="M9 2h6l-1 6 4 4v2H6v-2l4-4z"/><path d="M12 14v8" stroke="#c0392b" stroke-width="2" stroke-linecap="round"/></svg>`,
+  pinOff: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#9aa7b4" d="M9 2h6l-1 6 4 4v2H6v-2l4-4z"/><path d="M12 14v8" stroke="#7f8c8d" stroke-width="2" stroke-linecap="round"/></svg>`
+};
+function folderIconSvg(virtual) { return virtual ? ICONS.folderVirtual : ICONS.folder; }
+
+/**
+ * 统一调用 chrome.bookmarks：同时兼容 Promise 版和旧内核的 callback 版。
+ * 部分内核即使修好了写入，也可能只走 callback，直接用 await 会拿不到结果。
+ */
+function bmCall(method, ...args) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = value => { if (!settled) { settled = true; resolve(value); } };
+    const fail = err => { if (!settled) { settled = true; reject(err); } };
+    let ret;
+    try {
+      ret = BM[method](...args, (result) => {
+        const lastError = (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.lastError) || null;
+        if (lastError) fail(new Error(lastError.message || String(lastError)));
+        else done(result);
+      });
+    } catch (e) { fail(e); return; }
+    if (ret && typeof ret.then === "function") ret.then(done, fail);
+    setTimeout(() => fail(new Error("timeout")), 4000);
+  });
+}
+
+const internalToChrome = new Map(); // 内部 id -> Chrome 书签节点 id
+const chromeToInternal = new Map(); // Chrome id -> 内部 id
+const ROOT_LABELS = { bar: "收藏夹栏", other: "其他收藏夹", mobile: "移动收藏夹" };
+const ROOT_ORDER = ["bar", "other", "mobile"];
+/** 只适配三类浏览器，内置根目录别名严格限定为三组（中英文标题）：
+ *    收藏夹栏 / 收藏栏 / 书签栏                      → bar
+ *    其他收藏 / 其他收藏夹 / 其他书签                → other
+ *    手机收藏夹 / 移动收藏夹 / 移动设备书签           → mobile
+ *  英文别名是同一批浏览器的英文界面标题，避免英文版根节点漏判；界面提示一律中性，不点名浏览器。 */
+const ROOT_ALIASES = {
+  bar:    ["收藏夹栏", "收藏栏", "书签栏", "favorites bar", "bookmarks bar"],
+  other:  ["其他收藏", "其它收藏", "其他收藏夹", "其它收藏夹", "其他书签", "其它书签", "other favorites", "other bookmarks"],
+  mobile: ["手机收藏夹", "移动收藏夹", "移动设备书签", "mobile favorites", "mobile bookmarks"]
+};
+/** 标题（去首尾空白、忽略大小写）精确命中内置根类型，否则 null；导入与浏览器根识别共用 */
+function rootTypeFromTitle(title) {
+  const t = String(title || "").trim().toLowerCase();
+  if (!t) return null;
+  for (const type of ROOT_ORDER) {
+    if (ROOT_ALIASES[type].includes(t)) return type;
+  }
+  return null;
+}
+/** 归一化根目录类型：标题（精确别名）→ folderType → id 兜底。
+ *  各内核根 id 不统一（Chromium 为 1/2/3、Edge 为 1/3/4），故以标题为主、id 仅作兜底。 */
+function rootTypeOf(root) {
+  const titleType = rootTypeFromTitle(root.title || root.name);
+  if (titleType) return titleType;
+  // 兼容 v4.9.11 及以前缓存里保存的旧类型名（bookmark_bar / synced）
+  const ft = root.folderType === "bookmark_bar" ? "bar"
+           : root.folderType === "synced" ? "mobile"
+           : root.folderType;
+  if (ft === "bar" || ft === "other" || ft === "mobile") return ft;
+  // 标题无法识别时才用 id 兜底（标准 Chromium 布局）
+  const id = String(root.id != null ? root.id : (root.chromeId != null ? root.chromeId : ""));
+  if (id === "1") return "bar";
+  if (id === "2") return "other";
+  if (id === "3") return "mobile";
+  return "custom";
+}
+let browserRoots = [];              // 浏览器内置根目录元数据
+let ROOT_CHROME_ID = null;          // 新建顶层内容时默认落到「其他收藏夹」
+let browserSnapshot = null;         // 上次成功同步时的结构快照（用于 diff）
+let syncing = false;                // 同步进行中，忽略浏览器事件回环
+let selfSyncUntil = 0;              // 自己写回后的一小段时间内忽略事件回环
+let syncSeq = 0;                    // 同步序号，避免旧结果覆盖新状态
+let syncQueue = Promise.resolve();  // 串行化同步，避免连续操作竞态
+let bookmarkWriteSupported = true;  // 运行时探测：部分浏览器不提供可用的书签写入接口
+const LOCAL_EDIT_KEY = "bookmark-manager:local-edit:v1"; // 不支持写回时，把整理结果暂存在页面本地
+const CACHE_KEY = "bookmark-manager:cache:v1";           // 上次读取结果，用于新标签页秒开
+const PROBE_KEY = "bookmark-manager:write-probe:v1";     // 写入能力探测结果缓存（按 UA 记忆）
+const CURRENT_FOLDER_KEY = "bookmark-manager:current-folder:v2"; // 记住用户上次打开的目录（v2：弃用 v1 里初始化自动写入的错误记忆）
+let lastSyncError = "";                                  // 最近一次同步失败的原始信息，供诊断面板显示
+
+const ICON_STORAGE_KEY = "bookmark-manager:icon-map:v1";
+const GRID_COLS_KEY = "bookmark-manager:grid-cols:v1";     // 网格列数记忆（默认 4）
+let iconMap = {};                   // url -> 导入时保留的 ICON（Chrome 书签节点不支持自定义图标）
+
+function loadIconMap() {
+  try { iconMap = JSON.parse(localStorage.getItem(ICON_STORAGE_KEY) || "{}") || {}; }
+  catch (e) { iconMap = {}; }
+}
+function persistIconMap() {
+  try { localStorage.setItem(ICON_STORAGE_KEY, JSON.stringify(iconMap)); } catch (e) { /* 忽略 */ }
+}
+
+/* ---- 上次读取结果缓存：新标签页先用缓存秒开，再异步读浏览器 ---- */
+function saveCache() {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({
+      folders: data.folders,
+      bookmarks: data.bookmarks,
+      rootOrder: data.rootOrder, // 顶层混合顺序（子目录顺序挂在各自 folder.childOrder 上，随 folders 一起序列化）
+      browserRoots: browserRoots, // 一并缓存根目录元数据，供缓存帧确定默认打开的「收藏夹栏」
+      savedAt: Date.now()
+    }));
+  } catch (e) { /* 存储满或不可用时忽略 */ }
+}
+function readCache() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || !Array.isArray(obj.folders) || !Array.isArray(obj.bookmarks)) return null;
+    return obj;
+  } catch (e) { return null; }
+}
+function readProbeCache() {
+  try {
+    const raw = localStorage.getItem(PROBE_KEY);
+    if (!raw) return null;
+    const rec = JSON.parse(raw);
+    if (!rec || typeof rec.ok !== "boolean") return null;
+    return rec; // 仅当浏览器 UA 未变时才可信，调用方负责比对
+  } catch (e) { return null; }
+}
+function writeProbeCache(ok) {
+  try {
+    localStorage.setItem(PROBE_KEY, JSON.stringify({ ok, ua: navigator.userAgent, at: Date.now() }));
+  } catch (e) { /* 忽略 */ }
+}
+function chromeIdOf(internalId) {
+  return internalToChrome.get(internalId) || internalId;
+}
+function isVirtualRoot(id) {
+  const hit = findFolder(id);
+  return !!(hit && hit.folder.virtualRoot);
+}
+function defaultRootInternalId() {
+  if (!IS_EXTENSION || !browserRoots.length) return null;
+  const r = browserRoots.find(x => x.folderType === "other") || browserRoots[0];
+  return r ? r.internalId : null;
+}
+/** 默认打开的文件夹：优先「收藏夹栏」，缺失时退回「其他收藏夹」/第一个根目录 */
+function defaultOpenFolderId() {
+  if (!IS_EXTENSION || !browserRoots.length) return null;
+  const r = browserRoots.find(x => x.folderType === "bar")
+    || browserRoots.find(x => x.folderType === "other")
+    || browserRoots[0];
+  return r ? r.internalId : null;
+}
+/** 初始打开目录：优先用户上次打开的（且仍存在），否则退回默认「收藏夹栏」 */
+function initialOpenFolderId(saved = readSavedCurrentFolder()) {
+  if (saved === undefined) return defaultOpenFolderId();
+  if (saved === null) return null;                 // 用户上次停在根目录
+  return findFolder(saved) ? saved : defaultOpenFolderId(); // 目录已不存在则回默认
+}
+
+/** 初始化只展开当前目录所在的顶级根（默认即「收藏夹栏」），其他顶级根保持折叠 */
+function expandInitialTree(openFolderId) {
+  const roots = document.querySelectorAll("#treeRoot > .tree-node");
+  const targetId = openFolderId || defaultOpenFolderId();
+  roots.forEach(topNode => {
+    const match = Array.from(topNode.querySelectorAll(".tree-row"))
+      .some(r => r.dataset.id === targetId);
+    if (match) topNode.classList.add("expanded");
+  });
+}
+/** 扩展里页面根目录统一映射到「其他收藏夹」，避免数据落到顶层 */
+function effectiveTargetId(targetId) {
+  if (targetId === null || targetId === undefined) {
+    return defaultRootInternalId() || targetId;
+  }
+  return targetId;
+}
+function snapshotNow() {
+  return JSON.parse(JSON.stringify({ folders: data.folders, bookmarks: data.bookmarks, rootOrder: data.rootOrder }));
+}
+
+/** parentInternalId -> [childInternalIds]（文件夹+收藏混合顺序；无 childOrder 时回退文件夹在前收藏在后） */
+function buildChildOrder(folders, bookmarks, rootOrder) {
+  const map = new Map();
+  const ensure = key => { if (!map.has(key)) map.set(key, []); return map.get(key); };
+  // 收集每个目录下实际存在的子节点，保证顺序表不遗漏
+  const actual = new Map();
+  const addActual = (parentId, id) => {
+    if (!actual.has(parentId)) actual.set(parentId, new Set());
+    actual.get(parentId).add(id);
+  };
+  folders.forEach(f => addActual(null, f.id));
+  const walkActual = list => list.forEach(f => {
+    (f.children || []).forEach(c => addActual(f.id, c.id));
+    walkActual(f.children || []);
+  });
+  walkActual(folders);
+  bookmarks.forEach(b => addActual(b.folderId, b.id));
+
+  // 按 key 找到 folder 的 childOrder（顶层用 rootOrder）
+  const orderOf = parentId => {
+    if (parentId === null || parentId === undefined) return Array.isArray(rootOrder) ? rootOrder : null;
+    let found = null;
+    const walk = list => { for (const f of list) { if (f.id === parentId) { found = f; return; } walk(f.children || []); if (found) return; } };
+    walk(folders);
+    return found && Array.isArray(found.childOrder) ? found.childOrder : null;
+  };
+
+  actual.forEach((ids, parentId) => {
+    const arr = ensure(parentId);
+    const saved = (orderOf(parentId) || []).filter(id => ids.has(id)); // 只保留仍存在的
+    saved.forEach(id => arr.push(id));
+    ids.forEach(id => { if (!arr.includes(id)) arr.push(id); });        // 补齐遗漏（末尾）
+  });
+  // 确保顶层 key 一定存在（即使为空），供同步逻辑使用
+  ensure(null);
+  return map;
+}
+
+/** 从浏览器读取书签树，转换为页面 data 结构（包含全部内置根目录） */
+async function readBrowserBookmarks() {
+  const tree = await bmCall("getTree");
+  const roots = (tree[0] && tree[0].children) || [];
+
+  // 固定顺序：收藏夹栏 → 其他收藏夹 → 移动收藏夹；未知根目录排最后
+  const ordered = [];
+  ROOT_ORDER.forEach(type => {
+    const r = roots.find(n => rootTypeOf(n) === type);
+    if (r) ordered.push(r);
+  });
+  roots.forEach(r => { if (!ordered.includes(r)) ordered.push(r); });
+
+  internalToChrome.clear();
+  chromeToInternal.clear();
+  browserRoots = [];
+  const folders = [], bookmarks = [];
+
+  ordered.forEach(root => {
+    const type = rootTypeOf(root);
+    const internalId = "__ROOT__" + root.id;
+    // 显示名一律用浏览器原始标题；ROOT_LABELS 仅作标题缺失时的兜底。
+    // 归类靠 rootTypeOf(root.title) 的别名表，与显示名无关，故显示差异不影响导入映射。
+    const name = root.title || ROOT_LABELS[type] || "收藏夹";
+    browserRoots.push({ internalId, chromeId: root.id, name, folderType: type });
+    internalToChrome.set(internalId, root.id);
+    chromeToInternal.set(root.id, internalId);
+    if (type === "other" || root.id === "2") ROOT_CHROME_ID = root.id;
+
+    const virtual = { id: internalId, name, children: [], childOrder: [], virtualRoot: true };
+    folders.push(virtual);
+
+    const mapNode = (node, id) => {
+      internalToChrome.set(id, node.id);
+      chromeToInternal.set(node.id, id);
+    };
+    const walk = (nodes, folderId, outFolders, parentObj) => {
+      // 按浏览器原始顺序记录该目录下文件夹+收藏的混合顺序（直接挂到正在构建的父对象上）
+      const orderArr = nodes.map(n => n.id);
+      if (parentObj) parentObj.childOrder = orderArr.slice();
+      nodes.forEach(node => {
+        if (node.url === undefined) {
+          mapNode(node, node.id);
+          const f = { id: node.id, name: node.title || "未命名文件夹", children: [], childOrder: [] };
+          outFolders.push(f);
+          walk(node.children || [], node.id, f.children, f);
+        }
+      });
+      nodes.forEach(node => {
+        if (node.url !== undefined) {
+          mapNode(node, node.id);
+          bookmarks.push({
+            id: node.id,
+            name: node.title || node.url,
+            url: node.url,
+            folderId,
+            icon: iconMap[node.url] || ""
+          });
+        }
+      });
+    };
+    walk(root.children || [], internalId, virtual.children, virtual);
+  });
+
+  if (!ROOT_CHROME_ID && browserRoots.length) ROOT_CHROME_ID = browserRoots[0].chromeId;
+  const rootOrder = data.rootOrder; // walk 已按浏览器原始顺序写入 data.rootOrder
+  return { folders, bookmarks, rootOrder };
+}
+
+/** 重新读取浏览器收藏夹并渲染 */
+async function reloadFromBrowser() {
+  const { folders, bookmarks, rootOrder } = await readBrowserBookmarks();
+  data.folders = folders;
+  data.bookmarks = bookmarks;
+  data.rootOrder = Array.isArray(rootOrder) ? rootOrder : [];
+  normalizeOrder(); // 安全网：补齐任何遗漏的顺序项
+  browserSnapshot = snapshotNow();
+  saveCache(); // 供下次新标签页秒开
+  updateSidebarTitle(); // 用浏览器真实标题刷新侧栏目录名
+  // 外部改动才刷新：若当前目录已被删掉则回到根目录，但保留用户的多选状态
+  if (currentFolderId !== null && !findFolder(currentFolderId)) currentFolderId = null;
+  renderTree();
+  renderBookmarks();
+  // 已知不可写（缓存命中）时直接显示只读状态，避免先闪“已读取浏览器收藏夹”再改成“仅本地保存”
+  const probe = readProbeCache();
+  if (probe && probe.ua === navigator.userAgent && probe.ok === false) {
+    applyReadOnlyUI();
+  } else {
+    setSaveState("已读取浏览器收藏夹 · " + fmtTime(new Date()), "ok");
+  }
+}
+
+/** 差异同步：把内存 data 写回浏览器收藏夹 */
+async function syncToBrowser() {
+  if (!BM) return;
+  if (!bookmarkWriteSupported) { persistLocalEdit(); return; } // 已判定不可写：不再调用浏览器写入接口
+  const seq = ++syncSeq;
+  syncing = true;
+  selfSyncUntil = Date.now() + 1500; // 忽略自己写回触发的 onCreated/onChanged 等事件
+  const snap = browserSnapshot || { folders: [], bookmarks: [] };
+
+  const oldById = new Map(), oldParentOf = new Map();
+  const indexOld = (list, parentId) => list.forEach(f => {
+    oldById.set(f.id, { kind: "folder", item: f });
+    oldParentOf.set(f.id, parentId);
+    indexOld(f.children || [], f.id);
+  });
+  snap.bookmarks.forEach(b => { oldById.set(b.id, { kind: "bm", item: b }); oldParentOf.set(b.id, b.folderId); });
+  indexOld(snap.folders, null);
+
+  const newById = new Map(), newParentOf = new Map();
+  const indexNew = (list, parentId) => list.forEach(f => {
+    newById.set(f.id, { kind: "folder", item: f });
+    newParentOf.set(f.id, parentId);
+    indexNew(f.children || [], f.id);
+  });
+  data.bookmarks.forEach(b => { newById.set(b.id, { kind: "bm", item: b }); newParentOf.set(b.id, b.folderId); });
+  indexNew(data.folders, null);
+
+  try {
+    // ① 改名 / 改链接
+    for (const [id, cur] of newById) {
+      const old = oldById.get(id);
+      if (!old) continue;
+      if (cur.kind === "folder" && cur.item.virtualRoot) continue; // 浏览器内置根目录不可改名
+      const changes = {};
+      if (old.item.name !== cur.item.name) changes.title = cur.item.name;
+      if (cur.kind === "bm" && old.item.url !== cur.item.url) {
+        changes.url = cur.item.url;
+        const oldIcon = iconMap[old.item.url];
+        if (oldIcon) { iconMap[cur.item.url] = oldIcon; delete iconMap[old.item.url]; }
+      }
+      if (Object.keys(changes).length) await bmCall("update", chromeIdOf(id), changes);
+    }
+
+    // ② 新建（父节点先建）
+    const created = new Set();
+    const createNode = async (id) => {
+      if (created.has(id)) return;
+      const cur = newById.get(id);
+      const p = newParentOf.get(id);
+      if (p !== null && p !== undefined && newById.has(p) && !oldById.has(p)) await createNode(p);
+      const details = {
+        parentId: (p === null || p === undefined) ? ROOT_CHROME_ID : chromeIdOf(p),
+        title: cur.item.name
+      };
+      if (cur.kind === "bm") details.url = cur.item.url;
+      const node = await bmCall("create", details);
+      internalToChrome.set(id, node.id);
+      chromeToInternal.set(node.id, id);
+      created.add(id);
+      if (cur.kind === "bm" && cur.item.icon) iconMap[cur.item.url] = cur.item.icon;
+    };
+    for (const id of newById.keys()) {
+      if (!oldById.has(id)) await createNode(id);
+    }
+
+    // ③ 移动 / 排序（先移走保留节点，再删除旧文件夹，避免误删）
+    const oldOrder = buildChildOrder(snap.folders, snap.bookmarks, snap.rootOrder);
+    const newOrder = buildChildOrder(data.folders, data.bookmarks, data.rootOrder);
+    for (const [parentInternal, childIds] of newOrder) {
+      const oldList = oldOrder.get(parentInternal) || [];
+      const parentChrome = parentInternal === null ? ROOT_CHROME_ID : chromeIdOf(parentInternal);
+      for (let i = 0; i < childIds.length; i++) {
+        const id = childIds[i];
+        const curNode = newById.get(id);
+        if (curNode && curNode.item.virtualRoot) continue; // 根目录不可移动
+        const oldIdx = oldList.indexOf(id);
+        const parentChanged = oldParentOf.get(id) !== parentInternal;
+        const indexChanged = oldIdx !== -1 && oldIdx !== i;
+        if (parentChanged || indexChanged) {
+          await bmCall("move", chromeIdOf(id), { parentId: parentChrome, index: i });
+        }
+      }
+    }
+
+    // ④ 删除（快照有、当前没有）
+    for (const [id, old] of oldById) {
+      if (newById.has(id)) continue;
+      if (old.item.virtualRoot) continue; // 浏览器内置根目录不可删除
+      const cid = chromeIdOf(id);
+      try {
+        if (old.kind === "folder") await bmCall("removeTree", cid);
+        else await bmCall("remove", cid);
+      } catch (err) { /* 已被级联删除或节点失效 */ }
+      internalToChrome.delete(id);
+      chromeToInternal.delete(cid);
+    }
+
+    if (seq === syncSeq) {
+      browserSnapshot = snapshotNow();
+      persistIconMap();
+      setSaveState("已同步到浏览器收藏夹 · " + fmtTime(new Date()), "ok");
+    }
+  } catch (err) {
+    console.warn("[bookmarks sync] 同步失败", err);
+    const msg = err && err.message ? err.message : "未知错误";
+    lastSyncError = msg;
+    // 此代码针对无法同步收藏夹的浏览器：写入接口不可用时切换为本地整理模式，不再反复报错
+    if (/Bookmark id is invalid/i.test(msg)) {
+      writeProbeCache(false); // 记住结论，避免每次打开都再试一次
+      persistLocalEdit();
+      enterLocalEditMode("Bookmark id is invalid");
+      browserSnapshot = snapshotNow();
+    } else {
+      setSaveState("同步到浏览器收藏夹失败：" + msg, "error");
+    }
+  } finally {
+    syncing = false;
+  }
+}
+
+/** 浏览器中手动改动书签时自动重新读取（编辑中不打断） */
+let externalReloadTimer = null;
+function scheduleExternalReload() {
+  if (!bookmarkWriteSupported) return; // 本地整理模式：不要用浏览器数据覆盖本地修改
+  if (syncing || Date.now() < selfSyncUntil) return;
+  clearTimeout(externalReloadTimer);
+  externalReloadTimer = setTimeout(() => {
+    if (document.querySelector(".inline-input")) return;
+    reloadFromBrowser().catch(err => console.warn("[bookmarks] 重新读取失败", err));
+  }, 400);
+}
+if (BM) {
+  ["onCreated", "onChanged", "onRemoved", "onMoved"].forEach(ev => {
+    if (BM[ev] && typeof BM[ev].addListener === "function") BM[ev].addListener(scheduleExternalReload);
+  });
+}
+
+/* ---------- 状态 ---------- */
+const ROOT_ID = "__ROOT__";   // 左侧"根目录"行的 DOM id；数据层仍用 null 表示根目录
+let currentFolderId = null;   // 当前选中的文件夹 id（null = 根"收藏夹"）
+let gridCols = 4;             // 网格列数（行数不限制，全部渲染）
+let multiSelectMode = false;  // 多选模式
+let searchKeyword = "";       // 当前目录搜索关键词（名称 / URL / 文件夹名）
+const selectedKeys = new Set(); // 选中项：bm:<id> / folder:<id>
+
+/** 选中项 key */
+function itemKey(type, id) { return type + ":" + id; }
+function clearSelection() { selectedKeys.clear(); }
+
+/* ---------- 工具函数 ---------- */
+const $ = (sel) => document.querySelector(sel);
+
+/** HTML 文本转义（用于弹窗里拼接用户数据） */
+function escHtml(s) {
+  return String(s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** 根据 folderId 在树中查找文件夹对象，返回 { folder, path } 或 null */
+function findFolder(id, list = data.folders, path = []) {
+  for (const f of list) {
+    const curPath = [...path, f.name];
+    if (f.id === id) return { folder: f, path: curPath };
+    if (f.children && f.children.length) {
+      const hit = findFolder(id, f.children, curPath);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** 递归计算某文件夹下的收藏数量（含子文件夹） */
+function countBookmarks(folderId) {
+  let n = 0;
+  const walk = (id) => {
+    n += data.bookmarks.filter(b => b.folderId === id).length;
+    const f = findFolder(id);
+    if (f && f.folder.children) f.folder.children.forEach(c => walk(c.id));
+  };
+  walk(folderId);
+  return n;
+}
+
+/* ============================================================
+   本地持久化（localStorage）
+   ------------------------------------------------------------
+   存储内容：{ version, updatedAt, folders, bookmarks }
+   - save()      ：改名/改链接/删除/拖拽归类/新增/导入 之后统一调用
+                   （这些调用点在代码里本来就有，接上就能真正落盘）
+   - loadState() ：启动时读取本地数据；没有就用空数据（示例数据已清除）
+   注意：同一台电脑 + 同一个浏览器 + 同一个文件路径才会读到同一份数据；
+        清浏览器缓存 / 换浏览器 / 换目录 都会看不到已保存内容，
+        重要数据请先用顶部「导出」备份成 .html。
+   ============================================================ */
+const STORAGE_KEY = "bookmark-manager:v2";
+const LEGACY_STORAGE_KEY = "bookmark-manager:v1"; // 旧示例数据：初始化时清除，避免刷新后再次出现
+
+/** 更新顶部保存状态文字（kind: "ok" | "error"） */
+function setSaveState(text, kind) {
+  const el = $("#saveState");
+  if (!el) return;
+  // 本地整理模式：成功提示补一句“仅本地”，避免误以为已同步到浏览器
+  if (BM && !bookmarkWriteSupported && kind === "ok") {
+    text += "（仅本地保存）";
+    kind = "warn";
+  }
+  el.textContent = text;
+  el.className = "save-state" + (kind ? " " + kind : "");
+  el.title = text;
+}
+
+/** 时间显示成 HH:MM:SS */
+function fmtTime(value) {
+  const d = value instanceof Date ? value : new Date(value);
+  if (isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+/* ---------- 写回能力探测 + 本地整理模式（针对无法同步收藏夹的浏览器） ---------- */
+
+/** 把当前整理结果暂存到页面本地，刷新后仍可继续查看（导出可备份） */
+function persistLocalEdit() {
+  try {
+    localStorage.setItem(LOCAL_EDIT_KEY, JSON.stringify({
+      savedAt: Date.now(),
+      folders: data.folders,
+      bookmarks: data.bookmarks,
+      rootOrder: data.rootOrder
+    }));
+  } catch (e) { /* 存储不可用时忽略 */ }
+}
+function readLocalEdit() {
+  try {
+    const raw = localStorage.getItem(LOCAL_EDIT_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || !Array.isArray(obj.folders) || !Array.isArray(obj.bookmarks)) return null;
+    return obj;
+  } catch (e) { return null; }
+}
+function clearLocalEdit() {
+  try { localStorage.removeItem(LOCAL_EDIT_KEY); } catch (e) { /* 忽略 */ }
+}
+
+function showCompatBanner(text) {
+  const banner = $("#compatBanner");
+  if (!banner) return;
+  if (text) $("#compatText").textContent = text;
+  banner.hidden = false;
+}
+function hideCompatBanner() {
+  const banner = $("#compatBanner");
+  if (banner) banner.hidden = true;
+}
+
+/**
+ * 运行时探测能否写入浏览器书签：新建一个临时文件夹再删除。
+ * 此代码针对无法同步收藏夹的浏览器：部分内核的书签写入接口不可用，
+ * 命中后改为「本地整理模式」，避免每次操作都弹同步失败。
+ */
+async function probeBookmarkWrite() {
+  if (!BM || !ROOT_CHROME_ID) return bookmarkWriteSupported;
+  syncing = true;
+  selfSyncUntil = Date.now() + 1500;
+  let probeId = null;
+  try {
+    const node = await bmCall("create", { parentId: ROOT_CHROME_ID, title: "__bm_probe_" + Date.now() });
+    probeId = node && node.id;
+    if (!probeId) throw new Error("create 未返回节点");
+    await bmCall("remove", probeId);
+    bookmarkWriteSupported = true;
+  } catch (e) {
+    bookmarkWriteSupported = false;
+    lastSyncError = String(e && e.message || e);
+    if (probeId) { try { await bmCall("remove", probeId); } catch (e2) { /* 清理失败忽略 */ } }
+  } finally {
+    syncing = false;
+    writeProbeCache(bookmarkWriteSupported);
+  }
+  return bookmarkWriteSupported;
+}
+
+/**
+ * 不可写模式：套用兼容提示条 + 顶部状态栏。
+ * init 首帧预判与探测完成后共用同一函数，确保文案完全一致、刷新不跳变。
+ */
+function applyReadOnlyUI(reason) {
+  const local = readLocalEdit();
+  if (local) {
+    showCompatBanner("当前浏览器暂不支持扩展写入收藏夹。已载入本地整理副本（"
+      + fmtTime(new Date(local.savedAt)) + " 保存），改动只留在本页，请用「导出」备份。");
+    setSaveState("仅本地保存 · 已载入本地整理副本", "warn");
+  } else {
+    const tip = "当前浏览器的扩展书签写入接口暂不可用，改动只保存在本页，可点「导出备份」后在浏览器收藏夹管理器中导入。";
+    showCompatBanner(reason ? (tip + "（" + reason + "）") : tip);
+    setSaveState("仅本地保存 · 浏览器不支持写回收藏夹", "warn");
+  }
+}
+
+/** 探测到不可写：提示并进入本地整理模式 */
+function enterLocalEditMode(reason) {
+  bookmarkWriteSupported = false;
+  applyReadOnlyUI(reason);
+}
+
+/**
+ * 新版浏览器可能修好了书签写入接口：手动重试探测。
+ * 探测通过后，把当前页面里的整理结果（含本地修改）真正同步回浏览器。
+ */
+async function retryBrowserSync() {
+  const btn = $("#compatRetry");
+  if (btn) { btn.disabled = true; btn.textContent = "检测中…"; }
+  setSaveState("正在检测浏览器写入能力…", "warn");
+
+  const writable = await probeBookmarkWrite();
+  if (!writable) {
+    if (btn) { btn.disabled = false; btn.textContent = "重试同步"; }
+    showCompatBanner("当前浏览器仍不支持扩展写入收藏夹，改动继续保存在本页，可用「导出备份」后手动导入。");
+    setSaveState("仍无法写回浏览器收藏夹", "error");
+    return false;
+  }
+
+  bookmarkWriteSupported = true;
+  hideCompatBanner();
+  clearLocalEdit(); // 即将写回浏览器，不再需要本地副本
+  await syncToBrowser();
+
+  if (btn) { btn.disabled = false; btn.textContent = "重试同步"; }
+  if (!bookmarkWriteSupported) return false; // 同步中被判定仍然不可写
+  setSaveState("已重新连接浏览器同步 · " + fmtTime(new Date()), "ok");
+  return true;
+}
+
+
+/* ============================================================
+   v4.10 备份与回退（IndexedDB，零权限、存本机、容量远大于 localStorage）
+   ------------------------------------------------------------
+   - 浏览器会话内首次打开页面自动存一条「全量备份」（刷新不重复存，关闭浏览器再开才存）；
+   - 每次 save()（增删改/拖拽/导入/批量）自动存一条「增量快照」；
+   - 「立即备份」手动存一条「全量备份」；
+   - 「备份/回退」面板按时间线列出，任选一条回退：把浏览器当前状态作为
+     diff 基线，将 data 恢复成该快照后调用 syncToBrowser() 真正写回浏览器。
+   - 全部数据只存本机 IndexedDB，不联网、不上传；全量备份最多 50 条、增量快照最多 100 条，超出自动裁剪。
+   ============================================================ */
+const BACKUP_DB = "FlashStarBackup";
+const BACKUP_STORE = "snaps";
+const BACKUP_MAX_FULL = 50;  // 全量备份（kind=base）上限
+const BACKUP_MAX_INCR = 100; // 增量快照（其余 kind）上限
+const BACKUP_SESSION_KEY = "flashstar_full_backup_done"; // 会话内已做过首条全量备份的标记（刷新保留、关浏览器清除）
+let backupDbPromise = null;
+
+function backupOpen() {
+  if (backupDbPromise) return backupDbPromise;
+  backupDbPromise = new Promise((resolve, reject) => {
+    try {
+      const req = indexedDB.open(BACKUP_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(BACKUP_STORE)) {
+          const st = db.createObjectStore(BACKUP_STORE, { keyPath: "id" });
+          st.createIndex("by_time", "at");
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error("打开备份库失败"));
+    } catch (e) { reject(e); }
+  }).catch(e => { backupDbPromise = null; throw e; });
+  return backupDbPromise;
+}
+
+function backupTx(mode, fn) {
+  return backupOpen().then(db => new Promise((resolve, reject) => {
+    let result;
+    const tx = db.transaction(BACKUP_STORE, mode);
+    const store = tx.objectStore(BACKUP_STORE);
+    try { result = fn(store); } catch (e) { reject(e); return; }
+    tx.oncomplete = () => resolve(result && result.result !== undefined ? result.result : result);
+    tx.onerror = () => reject(tx.error || new Error("备份操作失败"));
+    tx.onabort = () => reject(tx.error || new Error("备份操作被中止"));
+  }));
+}
+
+/** 写一条快照；返回其 id */
+function backupAdd(rec) {
+  return backupTx("readwrite", store => store.put(rec)).then(() => rec.id);
+}
+/** 列出全部快照（按时间倒序） */
+function backupList() {
+  return backupTx("readonly", store => {
+    const idx = store.index("by_time");
+    const req = idx.getAll();
+    req.onsuccess = () => {}; // 结果由下面读取
+    return req;
+  }).then(rows => (rows || []).slice().reverse());
+}
+/** 删除单条 */
+function backupDelete(id) {
+  return backupTx("readwrite", store => store.delete(id));
+}
+/** 按类型裁剪：全量备份保留最近 BACKUP_MAX_FULL 条，增量快照保留最近 BACKUP_MAX_INCR 条 */
+async function backupTrim() {
+  const rows = await backupList(); // 时间倒序：新→旧
+  if (!rows || !rows.length) return;
+  const full = rows.filter(r => r.kind === "base");
+  const incr = rows.filter(r => r.kind !== "base");
+  const toDelete = [];
+  if (full.length > BACKUP_MAX_FULL) toDelete.push(...full.slice(BACKUP_MAX_FULL));
+  if (incr.length > BACKUP_MAX_INCR) toDelete.push(...incr.slice(BACKUP_MAX_INCR));
+  for (const r of toDelete) {
+    try { await backupDelete(r.id); } catch (e) { /* 忽略单条删除失败 */ }
+  }
+}
+/** 统计快照里的收藏/文件夹数量 */
+function backupCount(snap) {
+  let folders = 0, bookmarks = (snap.bookmarks || []).length;
+  const walk = list => (list || []).forEach(f => { folders++; walk(f.children); });
+  walk(snap.folders);
+  return { folders, bookmarks };
+}
+/** 记录一条快照（label 为操作描述）。失败不打断主流程。 */
+async function recordBackup(label, kind) {
+  if (!recordBackup.enabled) return;
+  try {
+    const snap = snapshotNow();
+    const counted = backupCount(snap);
+    const rec = {
+      id: "b" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+      at: Date.now(),
+      label: label || "自动备份",
+      kind: kind || "auto",
+      folders: snap.folders,
+      bookmarks: snap.bookmarks,
+      rootOrder: snap.rootOrder,
+      iconMap: Object.assign({}, iconMap),
+      counts: counted
+    };
+    await backupAdd(rec);
+    await backupTrim();
+  } catch (e) {
+    console.warn("[backup] 记录快照失败", e);
+    setSaveState("备份失败（回退不可用）：" + (e && e.message ? e.message : "本地存储不可用"), "error");
+  }
+}
+recordBackup.enabled = true;
+
+/** 回退到指定快照：恢复数据 → 真正写回浏览器（差异同步） */
+async function restoreBackup(id) {
+  let rec;
+  try {
+    rec = await backupTx("readonly", store => store.get(id));
+  } catch (e) { throw new Error("读取备份失败：" + (e && e.message ? e.message : "未知错误")); }
+  if (!rec || !Array.isArray(rec.folders) || !Array.isArray(rec.bookmarks)) {
+    throw new Error("备份记录不存在或已损坏");
+  }
+  recordBackup.enabled = false; // 回退过程不自动记录，避免污染时间线
+  try {
+    data.folders = rec.folders;
+    data.bookmarks = rec.bookmarks;
+    data.rootOrder = Array.isArray(rec.rootOrder) ? rec.rootOrder.slice() : [];
+    normalizeOrder();
+    iconMap = Object.assign({}, rec.iconMap || {});
+    persistIconMap();
+    saveCache();
+    renderTree();
+    clearSelection();
+    if (currentFolderId !== null && !findFolder(currentFolderId)) currentFolderId = null;
+    selectFolder(initialOpenFolderId(readSavedCurrentFolder()), false);
+    expandInitialTree(currentFolderId);
+    if (BM) {
+      if (!bookmarkWriteSupported) { persistLocalEdit(); }
+      else { await syncToBrowser(); }
+    } else { save(); }
+  } finally {
+    recordBackup.enabled = true;
+  }
+}
+
+/** 备份面板：渲染时间线 */
+async function renderBackupPanel() {
+  const list = $("#backupList");
+  if (!list) return;
+  list.innerHTML = '<div class="backup-empty">正在读取备份…</div>';
+  let rows = [];
+  try { rows = await backupList(); }
+  catch (e) { list.innerHTML = '<div class="backup-empty">读取备份失败：' + (e && e.message ? e.message : "未知错误") + '</div>'; return; }
+  if (!rows || !rows.length) { list.innerHTML = '<div class="backup-empty">暂无备份记录</div>'; return; }
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  list.innerHTML = rows.map((r, i) => {
+    const d = new Date(r.at);
+    const time = isNaN(d.getTime()) ? "未知时间" : d.toLocaleString("zh-CN", { hour12: false });
+    const c = r.counts || backupCount(r);
+    const isBase = r.kind === "base";
+    return '<div class="backup-item">' +
+      '<div class="backup-meta"><span class="backup-time">' + time + '</span>' +
+      '<span class="backup-tag' + (isBase ? ' base' : '') + '">' + (isBase ? "全量备份" : "增量快照") + '</span>' +
+      '<span class="backup-label">' + esc(r.label) + ' · ' + c.bookmarks + ' 收藏 / ' + c.folders + ' 文件夹</span></div>' +
+      '<button class="backup-restore" data-id="' + esc(r.id) + '" title="把收藏夹恢复到这个状态并写回浏览器">回退到此</button>' +
+      '</div>';
+  }).join("");
+}
+
+/** 保存当前数据到本机浏览器；失败不打断操作，只在顶部提示 */
+function save() {
+  normalizeOrder(); // 任何数据变更后保存前，先保证混合顺序表与数据一致
+  recordBackup("改动后自动快照", "auto"); // v4.10：每步操作留痕，可回退
+  // 扩展环境：所有改动自动差异同步到浏览器收藏夹（串行执行，避免竞态）
+  if (BM) {
+    // 浏览器暂不支持写入：只存页面本地，避免报错
+    if (!bookmarkWriteSupported) {
+      persistLocalEdit();
+      setSaveState("已保存到页面本地（浏览器不支持写回收藏夹，可用「导出」备份）", "warn");
+      return;
+    }
+    syncQueue = syncQueue.then(() => syncToBrowser()).catch(err => {
+      console.warn("[bookmarks] 同步失败", err);
+      setSaveState("同步失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    });
+    return;
+  }
+  // 非扩展环境（直接双击 HTML）：回退到 localStorage，保持与 v2.3 一致
+  const now = new Date();
+  const payload = JSON.stringify({
+    version: 1,
+    updatedAt: now.toISOString(),
+    folders: data.folders,
+    bookmarks: data.bookmarks,
+    rootOrder: data.rootOrder
+  });
+  try {
+    localStorage.setItem(STORAGE_KEY, payload);
+    setSaveState("已保存到本机 · " + fmtTime(now), "ok");
+  } catch (err) {
+    // 隐私模式 / 禁用本地存储 / 超出配额
+    const reason = err && err.name === "QuotaExceededError"
+      ? "存储空间不足"
+      : "浏览器禁止本地存储";
+    setSaveState("保存失败：" + reason + "（可用「导出」备份）", "error");
+    console.warn("[save] 持久化失败", err);
+  }
+}
+
+/** 规整文件夹树：保证 id / name / children 结构合法，id 唯一 */
+function normalizeFolders(list, ids) {
+  const out = [];
+  (Array.isArray(list) ? list : []).forEach(f => {
+    if (!f || typeof f.name !== "string") return;
+    let id = typeof f.id === "string" && f.id ? f.id : "";
+    if (!id || ids.has(id)) id = genId(ids, "folder");
+    ids.add(id);
+    const node = { id, name: f.name, children: normalizeFolders(f.children, ids), childOrder: Array.isArray(f.childOrder) ? f.childOrder.slice() : [] };
+    out.push(node);
+  });
+  return out;
+}
+
+/** 合法的图标值：data:image/... 或 http(s) 图片地址；否则视为无图标 */
+function safeIcon(value) {
+  if (typeof value !== "string") return "";
+  const v = value.trim();
+  return /^data:image\//i.test(v) || /^https?:\/\//i.test(v) ? v : "";
+}
+
+/** 规整收藏条目：丢掉缺字段的脏数据，补齐唯一 id，保留导入时的 ICON 图标 */
+function normalizeBookmarks(list, ids) {
+  const out = [];
+  (Array.isArray(list) ? list : []).forEach(b => {
+    if (!b || typeof b.name !== "string" || typeof b.url !== "string") return;
+    let id = typeof b.id === "string" && b.id && !ids.has(b.id) ? b.id : genId(ids, "bm");
+    ids.add(id);
+    out.push({
+      id,
+      name: b.name,
+      url: b.url,
+      folderId: typeof b.folderId === "string" ? b.folderId : null,
+      icon: safeIcon(b.icon)   // ★ 保留 ICON，否则刷新后图标会全部丢失
+    });
+  });
+  return out;
+}
+
+/** 启动时恢复本地数据；返回 true 表示成功用上了本地数据 */
+function loadState() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(STORAGE_KEY);
+  } catch (err) {
+    // 例如隐私模式下 localStorage 访问即抛错
+    setSaveState("浏览器禁止本地存储，本次改动不会被保存", "error");
+    return false;
+  }
+  if (!raw) return false;   // 首次打开：使用空数据
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.folders) || !Array.isArray(parsed.bookmarks)) {
+      throw new Error("数据结构不完整");
+    }
+    const ids = new Set();
+    data.folders = normalizeFolders(parsed.folders, ids);
+    data.bookmarks = normalizeBookmarks(parsed.bookmarks, ids);
+    data.rootOrder = Array.isArray(parsed.rootOrder) ? parsed.rootOrder.slice() : [];
+    normalizeOrder();
+    setSaveState("已恢复本机数据" + (parsed.updatedAt ? " · " + fmtTime(parsed.updatedAt) : ""), "ok");
+    return true;
+  } catch (err) {
+    console.warn("[load] 本地数据读取失败，已重置为空数据", err);
+    setSaveState("本地数据不完整，已重置为空数据", "error");
+    return false;
+  }
+}
+
+/* ============================================================
+   渲染：左侧菜单树
+   ============================================================ */
+function renderTree() {
+  const root = $("#treeRoot");
+  // 重建前记录：已展开的文件夹 + 当前选中项，重建后恢复
+  const expandedIds = new Set();
+  root.querySelectorAll(".tree-node.expanded").forEach(n => expandedIds.add(n.dataset.id));
+  const activeId = currentFolderId;
+
+  root.innerHTML = "";
+
+  // 根目录行：点击回到"收藏夹"根，右侧展示所有一级文件夹
+  const rootLi = document.createElement("li");
+  rootLi.className = "tree-node root-node";
+  const rootRow = document.createElement("div");
+  rootRow.className = "tree-row root-row" + (activeId === null ? " active" : "");
+  rootRow.dataset.id = ROOT_ID;
+  rootRow.title = "回到根目录（右侧显示所有一级文件夹）";
+
+  const rootArrow = document.createElement("span");
+  rootArrow.className = "arrow";
+  const rootIcon = document.createElement("span");
+  rootIcon.className = "icon-folder";
+  rootIcon.innerHTML = ICONS.home;
+  const rootName = document.createElement("span");
+  rootName.className = "node-name";
+  rootName.textContent = "收藏夹（根目录）";
+  const rootCount = document.createElement("span");
+  rootCount.className = "node-count";
+  rootCount.textContent = data.bookmarks.length;
+  rootRow.append(rootArrow, rootIcon, rootName, rootCount);
+  rootRow.addEventListener("click", (e) => {
+    e.stopPropagation();
+    selectFolder(null);
+  });
+  rootLi.appendChild(rootRow);
+  root.appendChild(rootLi);
+
+  data.folders.forEach(folder => root.appendChild(buildNode(folder, 1)));
+
+  // 恢复展开状态
+  root.querySelectorAll(".tree-node").forEach(n => {
+    if (expandedIds.has(n.dataset.id)) n.classList.add("expanded");
+  });
+  // 恢复选中高亮（否则刷新数量后左侧会丢失高亮）
+  if (activeId !== null) {
+    const row = Array.from(root.querySelectorAll(".tree-row"))
+      .find(r => r.dataset.id === activeId);
+    if (row) row.classList.add("active");
+  }
+}
+
+/** 递归构建树节点（depth 仅用于可读性，缩进由 CSS 控制） */
+function buildNode(folder, depth) {
+  const li = document.createElement("li");
+  li.className = "tree-node";
+  li.dataset.id = folder.id;
+
+  // 行主体
+  const row = document.createElement("div");
+  row.className = "tree-row";
+  row.dataset.id = folder.id;
+  row.draggable = false; // 整行不拖拽；只允许名称触发拖动
+
+  // 展开箭头：有子节点才显示（叶子节点留空白占位，保持缩进对齐）
+  const arrow = document.createElement("span");
+  arrow.className = "arrow";
+  arrow.textContent = (folder.children && folder.children.length) ? "▶" : "";
+  row.appendChild(arrow);
+
+  // 文件夹图标 + 名称
+  const icon = document.createElement("span");
+  icon.className = "icon-folder";
+  icon.innerHTML = folderIconSvg(folder.virtualRoot);
+  row.appendChild(icon);
+
+  const name = document.createElement("span");
+  name.className = "node-name";
+  name.textContent = folder.name;
+  name.draggable = !folder.virtualRoot; // 浏览器内置根目录不可拖动
+  name.title = folder.virtualRoot ? "浏览器内置目录（不可重命名/删除/移动）" : "拖动可移动到其他文件夹";
+  row.appendChild(name);
+
+  // 收藏数量角标
+  const count = document.createElement("span");
+  count.className = "node-count";
+  count.textContent = countBookmarks(folder.id);
+  row.appendChild(count);
+
+  // 有子节点才响应展开/折叠
+  const hasChildren = !!(folder.children && folder.children.length);
+  const toggleExpand = () => {
+    if (hasChildren) li.classList.toggle("expanded");
+  };
+
+  // 单击三角箭头：展开/折叠
+  arrow.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleExpand();
+  });
+
+  // 单击文件夹图标（及附近）：展开/折叠
+  icon.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleExpand();
+  });
+
+  // 单击整行：仅选中目录，不再展开/折叠
+  row.addEventListener("click", (e) => {
+    e.stopPropagation();
+    selectFolder(folder.id);
+  });
+
+  // 双击目录名称：展开/折叠
+  name.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    toggleExpand();
+  });
+
+  li.appendChild(row);
+
+  // 子节点
+  if (folder.children && folder.children.length) {
+    const ul = document.createElement("ul");
+    ul.className = "tree-children";
+    folder.children.forEach(child => ul.appendChild(buildNode(child, depth + 1)));
+    li.appendChild(ul);
+  }
+  return li;
+}
+
+/** 记住/读取用户上次打开的目录（null=根目录，用 JSON 存储以区分“未存过”与“存的是根目录”） */
+function saveCurrentFolder(folderId) {
+  try { localStorage.setItem(CURRENT_FOLDER_KEY, JSON.stringify({ id: folderId })); } catch (e) { /* 忽略 */ }
+}
+function readSavedCurrentFolder() {
+  try {
+    const raw = localStorage.getItem(CURRENT_FOLDER_KEY);
+    if (!raw) return undefined; // 未存过
+    const obj = JSON.parse(raw);
+    if (!obj || !("id" in obj)) return undefined;
+    return obj.id; // 可能是 null（根目录）
+  } catch (e) { return undefined; }
+}
+
+/** 选中文件夹：更新高亮并重绘右侧列表。persist=false 用于初始化，避免把默认目录写成用户记忆 */
+function selectFolder(folderId, persist = true) {
+  // 切换目录时清掉上一目录遗留的勾选，避免批量操作误伤
+  if (folderId !== currentFolderId) clearSelection();
+  currentFolderId = folderId;
+  if (persist) saveCurrentFolder(folderId);
+  document.querySelectorAll(".tree-row").forEach(r => r.classList.remove("active"));
+  const targetId = folderId === null ? ROOT_ID : folderId;
+  const row = Array.from(document.querySelectorAll(".tree-row"))
+    .find(r => r.dataset.id === targetId);
+  if (row) row.classList.add("active");
+
+  // 更新路径面包屑
+  const hit = findFolder(folderId);
+  $("#currentFolderName").textContent = hit ? hit.folder.name : "收藏夹（根目录）";
+  $("#currentFolderPath").textContent = hit ? "/ 收藏夹 / " + hit.path.join(" / ") : "/ 收藏夹";
+
+  renderBookmarks();
+}
+
+/* ============================================================
+   渲染：右侧内容（网格），只控制列数，不限制行数、不分页
+   ============================================================ */
+/**
+ * 当前目录下要展示的内容：子文件夹 + 收藏链接（文件夹在前）
+ * 有搜索词时：递归搜索当前目录（根目录=全部）下的文件夹名称、收藏名称与 URL，
+ * 并用 path 字段标注所在目录；无搜索词时保持原来的"仅直接子项"行为。
+ */
+function currentItems() {
+  const kw = searchKeyword.trim().toLowerCase();
+
+  if (!kw) {
+    let childFolders = [];
+    if (currentFolderId === null) {
+      childFolders = data.folders;
+    } else {
+      const hit = findFolder(currentFolderId);
+      childFolders = hit && hit.folder.children ? hit.folder.children : [];
+    }
+    const folderItems = childFolders.map(f => ({ kind: "folder", data: f }));
+    const bmItems = data.bookmarks
+      .filter(b => b.folderId === currentFolderId)
+      .map(b => ({ kind: "bm", data: b })); // 与复选框 key 的 "bm:" 前缀保持一致
+    // 按混合顺序表排列文件夹+收藏（交叉）；顺序表缺失/不全时补齐到末尾
+    const byId = new Map();
+    folderItems.concat(bmItems).forEach(it => byId.set(it.data.id, it));
+    const arr = getOrderArr(currentFolderId) || [];
+    const result = [];
+    arr.forEach(id => { if (byId.has(id)) { result.push(byId.get(id)); byId.delete(id); } });
+    byId.forEach(it => result.push(it)); // 顺序表里没有的追加到末尾（兼容旧数据/新增项）
+    return result;
+  }
+
+  const items = [];
+  // 当前目录范围内的文件夹（含所有层级）
+  const walkFolders = (folders, parentPath) => {
+    folders.forEach(f => {
+      const path = parentPath.concat(f.name);
+      if (f.name.toLowerCase().includes(kw)) {
+        items.push({ kind: "folder", data: f, path: path.join(" / ") });
+      }
+      walkFolders(f.children || [], path);
+    });
+  };
+  if (currentFolderId === null) {
+    walkFolders(data.folders, []);
+  } else {
+    const hit = findFolder(currentFolderId);
+    if (hit) walkFolders(hit.folder.children || [], hit.path);
+  }
+
+  // 当前目录范围内的收藏（含子文件夹里的）
+  const allowedFolderIds = new Set(
+    currentFolderId === null ? [] : collectFolderTreeIds(currentFolderId)
+  );
+  data.bookmarks.forEach(b => {
+    if (currentFolderId !== null && !allowedFolderIds.has(b.folderId)) return;
+    if (!b.name.toLowerCase().includes(kw) && !b.url.toLowerCase().includes(kw)) return;
+    const hit = findFolder(b.folderId);
+    items.push({
+      kind: "bm",
+      data: b,
+      path: hit ? hit.path.join(" / ") : "收藏夹（根目录）"
+    });
+  });
+  return items;
+}
+
+function renderBookmarks() {
+  normalizeOrder(); // 渲染前保证顺序表覆盖当前所有子节点
+  const list = $("#bookmarkList");
+  const tip = $("#emptyTip");
+  list.innerHTML = "";
+  list.classList.remove("drop-target");
+  tip.style.display = "none";
+
+  const items = currentItems();
+  if (!items.length) {
+    tip.style.display = "flex"; // 空目录 / 无搜索结果提示
+    tip.textContent = searchKeyword.trim()
+      ? `没有找到与「${searchKeyword.trim()}」匹配的收藏或文件夹，换个关键词试试`
+      : (currentFolderId === null
+        ? "还没有任何文件夹或收藏，可点击「＋ 新建文件夹」或「导入」开始整理（右键空白处可快速添加）"
+        : "该目录暂无子文件夹和收藏链接，可从其他文件夹把条目拖进来（右键空白处可快速添加）");
+    updateGridStatus(0);
+    syncSelectionUI();
+    return;
+  }
+
+  // 一次性渲染全部内容，不限制行数
+  items.forEach(item => {
+    list.appendChild(item.kind === "folder"
+      ? buildFolderCard(item.data, item.path)
+      : buildBookmarkItem(item.data, item.path));
+  });
+  updateGridStatus(items.length);
+  syncSelectionUI();
+}
+
+/** 同步多选相关 UI：复选框、选中高亮、批量按钮、全选文案 */
+function syncSelectionUI() {
+  $("#btnBatchMove").hidden = !multiSelectMode;
+  $("#btnBatchDelete").hidden = !multiSelectMode;
+  $("#btnSelectAll").hidden = !multiSelectMode;
+  $("#multiToggle").checked = multiSelectMode;
+
+  const items = currentItems();
+  const allSelected = items.length > 0 &&
+    items.every(it => selectedKeys.has(itemKey(it.kind, it.data.id)));
+  $("#btnSelectAll").textContent = allSelected ? "取消全选" : "全选";
+
+  document.querySelectorAll(".item-check").forEach(cb => {
+    cb.checked = selectedKeys.has(cb.dataset.key);
+  });
+  document.querySelectorAll(".bookmark-item").forEach(li => {
+    const key = li.dataset.folderId
+      ? itemKey("folder", li.dataset.folderId)
+      : (li.dataset.id ? itemKey("bm", li.dataset.id) : "");
+    li.classList.toggle("selected", !!key && selectedKeys.has(key));
+  });
+}
+
+/** 更新右上角状态文字：共 N 项 · M 列 */
+function updateGridStatus(total) {
+  const prefix = searchKeyword.trim() ? "搜索结果" : "共";
+  $("#gridStatus").textContent = `${prefix} ${total} 项 · ${gridCols} 列`;
+}
+
+/** 应用网格列数：立即重排 */
+function applyGrid() {
+  gridCols = Math.max(1, Math.min(20, parseInt($("#gridCols").value, 10) || 4));
+  $("#gridCols").value = gridCols;
+  document.querySelector(".bookmark-list").style.setProperty("--grid-cols", gridCols);
+  // 记住用户修改后的列数，下次打开沿用（默认 4 列）
+  try { localStorage.setItem(GRID_COLS_KEY, String(gridCols)); } catch (e) { /* 忽略 */ }
+  renderBookmarks();
+}
+
+/** 读取上次保存的列数（默认 4） */
+function readSavedGridCols() {
+  try {
+    const v = parseInt(localStorage.getItem(GRID_COLS_KEY), 10);
+    if (v >= 1 && v <= 20) return v;
+  } catch (e) { /* 忽略 */ }
+  return 4;
+}
+
+/** 恢复网格列数：读一次持久化参数，同步列数 / 输入框 / 预设高亮 / CSS 变量（唯一入口，避免多处重复） */
+function restoreGridCols() {
+  const saved = readSavedGridCols();
+  gridCols = saved;
+  const input = $("#gridCols");
+  if (input) input.value = saved;
+  document.querySelectorAll(".preset-btn").forEach(b => {
+    b.classList.toggle("active", parseInt(b.dataset.cols, 10) === saved);
+  });
+  const list = document.querySelector(".bookmark-list");
+  if (list) list.style.setProperty("--grid-cols", saved);
+}
+
+/** 构建文件夹卡片：单击进入该文件夹 */
+function buildFolderCard(folder, path = "") {
+  const li = document.createElement("li");
+  li.className = "bookmark-item folder-card";
+  li.dataset.folderId = folder.id;
+  li.draggable = !folder.virtualRoot; // 浏览器内置根目录不可拖动
+  li.title = folder.virtualRoot
+    ? "单击进入「" + folder.name + "」 · 浏览器内置目录"
+    : "单击进入「" + folder.name + "」 · 右键管理 · 拖动可移动";
+
+  const icon = document.createElement("span");
+  icon.className = "folder-emoji";
+  icon.innerHTML = folderIconSvg(folder.virtualRoot);
+  li.appendChild(icon);
+
+  const text = document.createElement("div");
+  text.className = "bm-text";
+  const name = document.createElement("span");
+  name.className = "bm-name";
+  name.textContent = folder.name;
+  const meta = document.createElement("span");
+  meta.className = "folder-meta";
+  const childCount = folder.children ? folder.children.length : 0;
+  meta.textContent = path
+    ? path
+    : `${countBookmarks(folder.id)} 条收藏${childCount ? " · " + childCount + " 个子文件夹" : ""}`;
+  meta.title = meta.textContent;
+  text.append(name, meta);
+  li.appendChild(text);
+
+  const open = document.createElement("span");
+  open.className = "folder-open";
+  open.textContent = "进入 →";
+  li.appendChild(open);
+
+  // 多选模式：名称头部显示复选框
+  if (multiSelectMode) {
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.className = "item-check";
+    check.dataset.key = itemKey("folder", folder.id);
+    check.checked = selectedKeys.has(check.dataset.key);
+    check.addEventListener("click", e => e.stopPropagation());
+    check.addEventListener("change", () => {
+      if (check.checked) selectedKeys.add(check.dataset.key);
+      else selectedKeys.delete(check.dataset.key);
+      syncSelectionUI();
+    });
+    li.insertBefore(check, li.firstChild);
+  }
+
+  li.addEventListener("click", () => {
+    if (multiSelectMode) return; // 多选时点击卡片不进入文件夹
+    selectFolder(folder.id);
+    // 同步展开左侧对应节点
+    const node = Array.from(document.querySelectorAll(".tree-node"))
+      .find(n => n.dataset.id === folder.id);
+    if (node) node.classList.add("expanded");
+  });
+  return li;
+}
+
+/** 浏览器本地 favicon：只用标准 MV3 _favicon 端点，读取浏览器已缓存的站点图标 */
+function localFaviconSources(pageUrl) {
+  let u;
+  try { u = new URL(pageUrl); } catch (e) { return []; }
+  if (!/^https?:$/.test(u.protocol)) return [];
+  if (!IS_EXTENSION || !chrome.runtime || !chrome.runtime.getURL) return [];
+
+  try {
+    const fav = new URL(chrome.runtime.getURL("/_favicon/"));
+    fav.searchParams.set("pageUrl", pageUrl);
+    fav.searchParams.set("size", "32");
+    return [fav.toString()];
+  } catch (e) {
+    return [];
+  }
+}
+
+/** 收藏名称前的 ico 图标：导入 ICON > 浏览器本地 favicon > 地球占位 */
+function makeBookmarkIcon(bm) {
+  const fallback = () => {
+    const span = document.createElement("span");
+    span.className = "bm-icon bm-icon-fallback";
+    span.innerHTML = ICONS.globe;
+    span.title = "该收藏未包含图标";
+    return span;
+  };
+  const trySources = (sources, index = 0) => {
+    if (index >= sources.length) return fallback();
+    const img = document.createElement("img");
+    img.className = "bm-icon";
+    img.alt = "";
+    img.src = sources[index];
+    img.onerror = () => { img.replaceWith(trySources(sources, index + 1)); };
+    return img;
+  };
+
+  const sources = [];
+  const imported = bm.icon || iconMap[bm.url];
+  if (imported) sources.push(imported);       // 导入时保留的 base64 / 原 ICON
+  sources.push(...localFaviconSources(bm.url)); // 浏览器本地缓存，无需外网
+  return trySources(sources);
+}
+
+/** 构建单个收藏链接条目 */
+function buildBookmarkItem(bm, path = "") {
+  const li = document.createElement("li");
+  li.className = "bookmark-item";
+  li.dataset.id = bm.id;
+  li.draggable = true; // 允许拖动
+
+  // ---- 文本区（名称 + 链接，单击进入编辑）----
+  const text = document.createElement("div");
+  text.className = "bm-text";
+
+  const nameEl = document.createElement("span");
+  nameEl.className = "bm-name editable";
+  nameEl.textContent = bm.name;
+  nameEl.title = "单击修改名称";
+
+  const urlEl = document.createElement("span");
+  urlEl.className = "bm-url editable";
+  urlEl.textContent = bm.url;
+  urlEl.title = "单击修改链接";
+
+  nameEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    startInlineEdit(nameEl, "name", bm);
+  });
+  urlEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    startInlineEdit(urlEl, "url", bm);
+  });
+
+  // 左侧图标（占两行高）+ 右侧名称/URL 列（左对齐）
+  const info = document.createElement("div");
+  info.className = "bm-info";
+  info.appendChild(nameEl);
+  info.appendChild(urlEl);
+  text.appendChild(makeBookmarkIcon(bm));
+  text.appendChild(info);
+  // 搜索结果：额外显示所在目录路径，便于区分同名收藏
+  if (path) {
+    const pathEl = document.createElement("span");
+    pathEl.className = "bm-path";
+    pathEl.textContent = path;
+    pathEl.title = path;
+    info.appendChild(pathEl);
+  }
+  li.appendChild(text);
+
+  // ---- 操作按钮（删除：弹窗二次确认）----
+  const actions = document.createElement("div");
+  actions.className = "bm-actions";
+  const delBtn = document.createElement("button");
+  delBtn.className = "btn-mini del";
+  delBtn.textContent = "✕";
+  delBtn.title = "删除该收藏";
+  delBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    showDeleteConfirm(bm);   // 弹出确认弹窗，确认后才真正删除
+  });
+  actions.appendChild(delBtn);
+  li.appendChild(actions);
+
+  // 多选模式：名称头部显示复选框
+  if (multiSelectMode) {
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.className = "item-check";
+    check.dataset.key = itemKey("bm", bm.id);
+    check.checked = selectedKeys.has(check.dataset.key);
+    check.addEventListener("click", e => e.stopPropagation());
+    check.addEventListener("change", () => {
+      if (check.checked) selectedKeys.add(check.dataset.key);
+      else selectedKeys.delete(check.dataset.key);
+      syncSelectionUI();
+    });
+    li.insertBefore(check, li.firstChild);
+  }
+
+  // 双击卡片空白区域：在新标签页打开该收藏
+  li.title = "双击空白处在新标签页打开链接";
+  li.addEventListener("dblclick", (e) => {
+    if (multiSelectMode) return;
+    if (e.target.closest(".editable, .inline-input, .bm-actions, .item-check")) return;
+    // 仅拦截可执行脚本协议；ftp/mailto/tel 等其他协议照常打开
+    let u;
+    try { u = new URL(bm.url, location.href); } catch (err) { return; }
+    if (/^(javascript|data|vbscript):$/i.test(u.protocol)) return;
+    window.open(bm.url, "_blank", "noopener,noreferrer");
+  });
+
+  return li;
+}
+
+/* ============================================================
+   删除确认弹窗：二次确认后才删除并调用 save()
+   ============================================================ */
+let pendingConfirm = null;
+
+/** 通用确认弹窗：删除收藏 / 删除文件夹共用 */
+function showConfirm({ title, bodyHtml, confirmText = "确认", danger = true, onConfirm }) {
+  $("#modalTitle").textContent = title;
+  $("#modalBody").innerHTML = bodyHtml;
+  const btn = $("#modalConfirm");
+  btn.textContent = confirmText;
+  btn.className = "modal-btn " + (danger ? "danger" : "primary");
+  pendingConfirm = onConfirm;
+  $("#confirmModal").classList.add("show");
+}
+
+function closeConfirm() {
+  $("#confirmModal").classList.remove("show");
+  pendingConfirm = null;
+}
+
+function showDeleteConfirm(bm) {
+  showConfirm({
+    title: "删除收藏",
+    bodyHtml: `确定要删除收藏「<b>${escHtml(bm.name)}</b>」吗？<br>删除后将不再显示该链接，此操作不可撤销。`,
+    confirmText: "确认删除",
+    onConfirm: () => {
+      data.bookmarks = data.bookmarks.filter(b => b.id !== bm.id);
+      renderBookmarks();
+      renderTree();
+      save();
+    }
+  });
+}
+
+// 取消：关闭弹窗，不删除
+$("#modalCancel").addEventListener("click", closeConfirm);
+
+// 确认：执行当前挂起的操作
+$("#modalConfirm").addEventListener("click", () => {
+  const fn = pendingConfirm;
+  closeConfirm();
+  if (fn) fn();
+});
+
+// 点击遮罩空白处 = 取消
+$("#confirmModal").addEventListener("click", (e) => {
+  if (e.target === $("#confirmModal")) closeConfirm();
+});
+
+// Esc 取消确认弹窗
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#confirmModal").classList.contains("show")) closeConfirm();
+});
+
+/* ============================================================
+   行内编辑：单击名称/链接 → input → Enter保存 / blur自动保存 / Esc取消
+   ------------------------------------------------------------
+   已修复的问题：
+   1)【核心 bug】原 commit 分支里写了 nameEl / urlEl.textContent = val，
+      但 nameEl / urlEl 是 buildBookmarkItem 里的局部变量，
+      在 startInlineEdit 作用域中并不存在 → 抛 ReferenceError。
+      由于异常发生在 el.style.display 复位和 input.remove() 之前，
+      按 Enter 后输入框既不消失、文字也不更新，卡片就永久卡在"编辑中"状态
+      （随后 blur 被 finished 标志拦住，连点别处都救不回来）。
+      现在统一用传入的 el 写回文字，并把复位动作放在 try/finally 里兜底。
+   2) 输入内容被清空时按取消处理，保留原值，避免出现空白卡片。
+   3) 中文输入法选词时按 Enter 只确认候选词，不触发保存（e.isComposing / 229）。
+   4) 编辑期间临时关闭卡片拖拽，否则在输入框里划选文字会被当成拖拽。
+   ============================================================ */
+/** 估算字符视觉宽度（中文/全角算 2，其它算 1），用于输入框宽度自适应 */
+function visualCharLength(s) {
+  return Array.from(s).reduce((n, ch) => n + (/[^\x00-\xff]/.test(ch) ? 2 : 1), 0);
+}
+
+function startInlineEdit(el, field, bm) {
+  // 全局只保留一个编辑框：先把其他正在编辑的提交掉
+  document.querySelectorAll(".inline-input").forEach(inp => { inp.blur(); });
+
+  const input = document.createElement("input");
+  input.className = "inline-input";
+  input.type = "text";
+  input.value = field === "url" ? bm.url : bm.name;
+  input.spellcheck = false;
+
+  // 编辑框宽度随文字长短自动变化
+  function autoSizeInput() {
+    input.setAttribute("size", Math.max(4, visualCharLength(input.value) + 2));
+  }
+  autoSizeInput();
+  input.addEventListener("input", autoSizeInput);
+
+  const original = input.value;
+  const item = el.closest(".bookmark-item");
+  let finished = false; // 防止 blur 与 Enter 重复触发
+
+  /** 结束编辑：commit=true 保存并退出，false 放弃并退出 */
+  function finish(commit) {
+    if (finished) return;
+    finished = true;
+
+    try {
+      if (commit) {
+        const val = input.value.trim();
+        if (!val) {
+          // 清空 → 当取消处理，保留原值
+          el.textContent = original;
+        } else if (val !== original) {
+          if (field === "url") {
+            // 图标映射跟随 URL 迁移，避免改链接后图标丢失
+            if (iconMap[original]) { iconMap[val] = iconMap[original]; delete iconMap[original]; }
+            bm.icon = iconMap[val] || "";
+            bm.url = val;
+          } else {
+            bm.name = val;
+          }
+          el.textContent = val;     // ★ 直接写回被编辑的那个元素
+          save();
+        }
+      }
+    } finally {
+      // 无论保存、取消还是出错，都必须退出编辑态
+      if (item) {
+        item.classList.remove("editing");
+        item.draggable = true;      // 恢复可拖拽
+      }
+      el.style.display = "";        // 显示原来的名称/链接
+      input.remove();               // 移除输入框
+    }
+  }
+
+  // 替换目标元素为输入框
+  el.style.display = "none";
+  el.parentNode.insertBefore(input, el);
+  if (item) {
+    item.draggable = false;
+    item.classList.add("editing");
+  }
+  input.focus();
+  input.select();
+
+  input.addEventListener("keydown", (e) => {
+    // 输入法组词/选词状态下的 Enter 是"确认候选词"，不能当作保存
+    if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); finish(true); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
+    else e.stopPropagation();
+  });
+  // blur：自动保存
+  input.addEventListener("blur", () => finish(true));
+}
+
+/* ============================================================
+   拖拽归类 / 移动文件夹
+   - 拖动源：左侧树文件夹行、右侧文件夹卡片（移动文件夹）
+             右侧收藏卡片（移动收藏）
+   - 放置目标：左侧树任意文件夹行/根目录行、右侧文件夹卡片、
+             右侧展示区空白处（= 当前目录）
+   - 限制：文件夹不能拖进自身或其后代
+   ============================================================ */
+let dragData = null; // { type: "bookmark" | "folder", id }
+let dragBatch = null; // 多选整组拖拽时的 key 数组；null = 单条目拖拽
+let treeDropPlan = null; // 左侧树放置计划：{ mode: "into"|"reorder", targetId, before }
+let listDropPlan = null; // 右侧展示区放置计划：{ mode: "reorder", targetId, before } | { mode: "into", targetId }
+
+function dragKey(data) {
+  return data.type === "folder" ? itemKey("folder", data.id) : itemKey("bm", data.id);
+}
+
+/** 整组拖拽时，给所有勾选项加上拖拽中样式 */
+function markBatchDragging(keys) {
+  document.querySelectorAll(".bookmark-item").forEach(el => {
+    const key = el.dataset.folderId
+      ? itemKey("folder", el.dataset.folderId)
+      : (el.dataset.id ? itemKey("bm", el.dataset.id) : "");
+    if (keys.includes(key)) el.classList.add("dragging");
+  });
+  document.querySelectorAll(".tree-row[data-id]").forEach(row => {
+    if (row.dataset.id === ROOT_ID) return;
+    if (!keys.includes(itemKey("folder", row.dataset.id))) return;
+    row.classList.add("dragging");
+    const nameEl = row.querySelector(".node-name");
+    if (nameEl) nameEl.classList.add("dragging");
+  });
+}
+
+/** targetId 是否为 folderId 的后代（不含自身） */
+function isDescendantOf(folderId, targetId) {
+  return targetId !== null && targetId !== folderId &&
+    collectFolderTreeIds(folderId).includes(targetId);
+}
+
+/** 放置目标是否合法（targetId 为 null 表示根目录） */
+function isValidDropTarget(targetId) {
+  if (!dragData) return false;
+  targetId = effectiveTargetId(targetId);
+  const keys = dragBatch || [dragKey(dragData)];
+  // 只有后代文件夹不可作为目标；悬停自身时允许放下（实际移动会被忽略），
+  // 否则拖动一开始光标就变成"禁用"图标，体验很差。
+  for (const key of keys) {
+    if (!key.startsWith("folder:")) continue;
+    const id = key.slice(key.indexOf(":") + 1);
+    if (isVirtualRoot(id)) return false; // 浏览器内置根目录不可拖动
+    if (isDescendantOf(id, targetId)) return false;
+  }
+  return true;
+}
+
+function clearDropHighlights() {
+  document.querySelectorAll(".drop-target, .drop-before, .drop-after")
+    .forEach(el => el.classList.remove("drop-target", "drop-before", "drop-after"));
+}
+
+function clearDragState() {
+  dragData = null;
+  dragBatch = null;
+  treeDropPlan = null;
+  listDropPlan = null;
+  clearDropHighlights();
+  document.querySelectorAll(".dragging").forEach(el => el.classList.remove("dragging"));
+}
+
+/** 移动收藏到目标文件夹 */
+function moveBookmarkTo(bmId, targetId) {
+  targetId = effectiveTargetId(targetId);
+  const bm = data.bookmarks.find(b => b.id === bmId);
+  if (!bm) return false;
+  bm.folderId = targetId;
+  renderTree();
+  renderBookmarks();
+  save();
+  return true;
+}
+
+/** 移动文件夹到目标文件夹下（targetId 为 null = 根目录） */
+function moveFolderTo(folderId, targetId) {
+  if (isVirtualRoot(folderId)) return false;
+  targetId = effectiveTargetId(targetId);
+  const parentId = findParentFolderId(folderId);
+  if (parentId === undefined || targetId === folderId || !isValidDropTarget(targetId)) return false;
+  const parentHit = findFolder(parentId);
+  const targetHit = targetId === null ? null : findFolder(targetId);
+  if (parentId !== null && !parentHit) return false;
+  if (targetId !== null && !targetHit) return false;
+
+  const sourceList = parentId === null ? data.folders : parentHit.folder.children;
+  const targetList = targetHit ? (targetHit.folder.children || (targetHit.folder.children = [])) : data.folders;
+  const idx = sourceList.findIndex(f => f.id === folderId);
+  if (idx < 0) return false;
+
+  const [folder] = sourceList.splice(idx, 1);
+  targetList.push(folder);
+  renderTree();
+  renderBookmarks();
+  save();
+  return true;
+}
+
+/**
+ * 左侧树拖拽排序：把文件夹插入到目标行的前/后（可跨层级）
+ * 目标为根目录行时用 targetId = null、before 决定插到根节点列表首尾
+ */
+function reorderFolder(folderId, targetId, before) {
+  if (isVirtualRoot(folderId)) return false;
+  if (isVirtualRoot(targetId)) return false; // 内置根目录不参与排序
+  if (IS_EXTENSION && targetId === null) return false; // 根目录统一落到「其他收藏夹」
+  if (folderId === targetId) return false;
+  if (targetId !== null && collectFolderTreeIds(folderId).includes(targetId)) return false;
+
+  const sourceParent = findParentFolderId(folderId);
+  const targetParent = targetId === null ? null : findParentFolderId(targetId);
+  if (sourceParent === undefined || targetParent === undefined) return false;
+
+  const sourceHit = sourceParent === null ? null : findFolder(sourceParent);
+  const targetHit = targetParent === null ? null : findFolder(targetParent);
+  const sourceList = sourceParent === null ? data.folders : sourceHit.folder.children;
+  const targetList = targetParent === null ? data.folders : targetHit.folder.children;
+
+  const srcIdx = sourceList.findIndex(f => f.id === folderId);
+  if (srcIdx < 0) return false;
+  const [folder] = sourceList.splice(srcIdx, 1);
+
+  if (targetId === null) {
+    targetList.splice(before ? 0 : targetList.length, 0, folder);
+  } else {
+    let idx = targetList.findIndex(f => f.id === targetId);
+    if (idx < 0) targetList.push(folder);
+    else targetList.splice(before ? idx : idx + 1, 0, folder);
+  }
+
+  renderTree();
+  renderBookmarks();
+  save();
+  setSaveState("已调整文件夹排序", "ok");
+  return true;
+}
+
+/** 右侧展示区混排排序：把拖拽项放到当前目录，并插入到目标项前/后（文件夹+收藏可交叉） */
+function reorderInList(dragId, dragType, targetId, before) {
+  if (targetId === dragId) return false;
+  const parentId = currentFolderId;
+  const parentHit = parentId === null ? null : findFolder(parentId);
+  if (parentId !== null && !parentHit) return false;
+
+  // ① 若拖拽项不在当前目录，先移入当前目录
+  if (dragType === "folder") {
+    if (isVirtualRoot(dragId)) return false;             // 内置根目录不可移动
+    if (isDescendantOf(dragId, parentId)) return false;  // 不能移入自身后代
+    const oldParent = findParentFolderId(dragId);
+    if (oldParent === undefined) return false;
+    if (oldParent !== parentId) {
+      const oldList = oldParent === null ? data.folders : (findFolder(oldParent).folder.children || []);
+      const idx = oldList.findIndex(f => f.id === dragId);
+      if (idx < 0) return false;
+      const [folder] = oldList.splice(idx, 1);
+      const newList = parentHit ? (parentHit.folder.children || (parentHit.folder.children = [])) : data.folders;
+      newList.push(folder);
+    }
+  } else {
+    const bm = data.bookmarks.find(b => b.id === dragId);
+    if (!bm) return false;
+    bm.folderId = parentId;
+  }
+
+  // ② 在当前目录混合顺序表里，把 dragId 插到 targetId 前/后
+  orderPlace(parentId, dragId, targetId, before);
+  normalizeOrder();
+  renderTree();
+  renderBookmarks();
+  save();
+  setSaveState("已调整排列顺序", "ok");
+  return true;
+}
+
+/** 执行放下：多选状态下整组移动，否则单条目移动 */
+function performDrop(targetId) {
+  targetId = effectiveTargetId(targetId);
+  if (!dragData || !isValidDropTarget(targetId)) return false;
+  let ok = false;
+
+  if (dragBatch && dragBatch.length > 1) {
+    dragBatch.forEach(key => {
+      const split = key.indexOf(":");
+      const type = key.slice(0, split), id = key.slice(split + 1);
+      if (type === "bm") {
+        const bm = data.bookmarks.find(b => b.id === id);
+        if (bm) { bm.folderId = targetId; ok = true; }
+      } else if (moveFolderQuiet(id, targetId)) {
+        ok = true;
+      }
+    });
+    if (ok) {
+      clearSelection();
+      renderTree();
+      selectFolder(currentFolderId);
+      save();
+      setSaveState(`已移动 ${dragBatch.length} 项`, "ok");
+    }
+  } else {
+    ok = dragData.type === "folder"
+      ? moveFolderTo(dragData.id, targetId)
+      : moveBookmarkTo(dragData.id, targetId);
+  }
+
+  clearDragState();
+  return ok;
+}
+
+function highlightDrop(el) {
+  clearDropHighlights();
+  if (el) el.classList.add("drop-target");
+}
+
+// 右侧：拖起收藏卡片或文件夹卡片
+$("#bookmarkList").addEventListener("dragstart", (e) => {
+  const item = e.target.closest(".bookmark-item");
+  if (!item || e.target.closest(".inline-input")) return;
+  const card = item.closest(".folder-card");
+  dragData = card
+    ? { type: "folder", id: card.dataset.folderId }
+    : { type: "bookmark", id: item.dataset.id };
+  // 多选模式下拖动已勾选项：整组一起移动
+  const key = dragKey(dragData);
+  dragBatch = (multiSelectMode && selectedKeys.size > 1 && selectedKeys.has(key))
+    ? Array.from(selectedKeys) : null;
+  if (dragBatch) markBatchDragging(dragBatch);
+  item.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move";
+  // 不写 text/plain：部分内核会把拖拽文本 drop 进搜索框触发以 id 为关键词的误搜索。
+  // 扩展内部拖拽只用全局 dragData，故改用自定义 MIME 承载，避免被当普通文本处理。
+  e.dataTransfer.setData("application/x-flashstar-drag", dragData.id);
+});
+
+// 左侧：只有文件夹名称可拖起（三角、图标、行空白都不触发）
+$("#treeRoot").addEventListener("dragstart", (e) => {
+  const nameEl = e.target.closest(".node-name");
+  if (!nameEl || e.target.closest(".inline-input")) return;
+  const row = nameEl.closest(".tree-row");
+  if (!row || row.dataset.id === ROOT_ID) return;
+  dragData = { type: "folder", id: row.dataset.id };
+  // 多选模式下拖动已勾选项：整组一起移动
+  const key = itemKey("folder", row.dataset.id);
+  dragBatch = (multiSelectMode && selectedKeys.size > 1 && selectedKeys.has(key))
+    ? Array.from(selectedKeys) : null;
+  if (dragBatch) markBatchDragging(dragBatch);
+  row.classList.add("dragging");
+  nameEl.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move";
+  // 同上：不写 text/plain，避免把 id 当文本 drop 到搜索框误触发搜索
+  e.dataTransfer.setData("application/x-flashstar-drag", dragData.id);
+});
+
+// 全局兜底：拖拽取消/结束时清理状态
+document.addEventListener("dragend", clearDragState);
+
+// 左侧树：上/下边缘 = 排序插入，行中间 = 移入；空白处 = 根目录（支持多选整组拖入）
+$("#treeRoot").addEventListener("dragover", (e) => {
+  if (!dragData) return;
+  const row = e.target.closest(".tree-row");
+  const isRootRow = row && row.dataset.id === ROOT_ID;
+  const targetId = row ? (isRootRow ? null : row.dataset.id) : null;
+
+  let plan = null;
+  // 单文件夹拖拽且悬停在非根目录行上/下边缘 → 排序
+  if (dragData.type === "folder" && !dragBatch && row && !isRootRow && !isVirtualRoot(targetId)) {
+    const rect = row.getBoundingClientRect();
+    const rel = (e.clientY - rect.top) / rect.height;
+    if (rel < 0.3) plan = { mode: "reorder", targetId, before: true };
+    else if (rel > 0.7) plan = { mode: "reorder", targetId, before: false };
+  }
+
+  if (plan) {
+    // 只有自身后代不可作为插入位置（悬停自身视为可放下，避免禁用光标）
+    if (isDescendantOf(dragData.id, targetId)) {
+      treeDropPlan = null; clearDropHighlights(); return;
+    }
+  } else {
+    if (!isValidDropTarget(targetId)) { treeDropPlan = null; clearDropHighlights(); return; }
+    plan = { mode: "into", targetId };
+  }
+
+  treeDropPlan = plan;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  clearDropHighlights();
+  if (plan.mode === "reorder") row.classList.add(plan.before ? "drop-before" : "drop-after");
+  else (row || $("#treeRoot")).classList.add("drop-target");
+});
+$("#treeRoot").addEventListener("dragleave", (e) => {
+  const row = e.target.closest(".tree-row");
+  if (row) row.classList.remove("drop-target", "drop-before", "drop-after");
+  if (!e.relatedTarget || !$("#treeRoot").contains(e.relatedTarget)) {
+    $("#treeRoot").classList.remove("drop-target");
+    treeDropPlan = null;
+  }
+});
+$("#treeRoot").addEventListener("drop", (e) => {
+  if (!dragData) return;
+  const plan = treeDropPlan;
+  e.preventDefault();
+  if (plan && plan.mode === "reorder") {
+    reorderFolder(dragData.id, plan.targetId, plan.before);
+  } else {
+    const row = e.target.closest(".tree-row");
+    const targetId = row ? (row.dataset.id === ROOT_ID ? null : row.dataset.id) : null;
+    if (!isValidDropTarget(targetId)) return;
+    performDrop(targetId);
+  }
+  clearDragState();
+});
+
+// 右侧展示区：文件夹卡片 / 空白处（= 当前目录）作为放置目标
+$("#bookmarkList").addEventListener("dragover", (e) => {
+  if (!dragData) return;
+  const itemEl = e.target.closest(".bookmark-item");
+  let plan = null, el;
+  if (itemEl) {
+    const isFolder = itemEl.classList.contains("folder-card");
+    const targetId = isFolder ? itemEl.dataset.folderId : itemEl.dataset.id;
+    // 单条目拖拽 + 悬停上/下边缘 → 混排排序（文件夹与收藏可交叉）
+    if (!dragBatch && targetId && targetId !== dragData.id) {
+      const rect = itemEl.getBoundingClientRect();
+      const rel = (e.clientY - rect.top) / rect.height;
+      if (rel < 0.3) plan = { mode: "reorder", targetId, before: true };
+      else if (rel > 0.7) plan = { mode: "reorder", targetId, before: false };
+    }
+    if (!plan) {
+      // 中间区域：文件夹卡片 = 移入该文件夹；收藏卡片 = 不作为放置目标
+      if (!isFolder) { listDropPlan = null; clearDropHighlights(); return; }
+      plan = { mode: "into", targetId: itemEl.dataset.folderId };
+    }
+    el = itemEl;
+  } else {
+    // 空白处 = 当前目录
+    plan = { mode: "into", targetId: currentFolderId };
+    el = $("#bookmarkList");
+  }
+  if (!isValidDropTarget(plan.targetId)) { listDropPlan = null; clearDropHighlights(); return; }
+  listDropPlan = plan;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  clearDropHighlights();
+  if (plan.mode === "reorder") el.classList.add(plan.before ? "drop-before" : "drop-after");
+  else el.classList.add("drop-target");
+});
+$("#bookmarkList").addEventListener("dragleave", (e) => {
+  const itemEl = e.target.closest(".bookmark-item");
+  if (itemEl) itemEl.classList.remove("drop-target", "drop-before", "drop-after");
+  if (e.target === $("#bookmarkList")) $("#bookmarkList").classList.remove("drop-target");
+  if (!e.relatedTarget || !$("#bookmarkList").contains(e.relatedTarget)) {
+    listDropPlan = null;
+  }
+});
+$("#bookmarkList").addEventListener("drop", (e) => {
+  if (!dragData) return;
+  const plan = listDropPlan;
+  e.preventDefault();
+  if (plan && plan.mode === "reorder") {
+    reorderInList(dragData.id, dragData.type, plan.targetId, plan.before);
+  } else {
+    performDrop(plan ? plan.targetId : currentFolderId);
+  }
+  clearDragState();
+});
+
+/* ============================================================
+   网格工具栏事件：1-6 列预设 + 自定义列数
+   ============================================================ */
+function setupGridControls() {
+  document.querySelectorAll(".preset-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      $("#gridCols").value = btn.dataset.cols;
+      applyGrid();
+    });
+  });
+
+  const input = $("#gridCols");
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); input.blur(); }
+  });
+  input.addEventListener("blur", () => {
+    // 自定义列数时取消预设高亮
+    document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+    applyGrid();
+  });
+}
+
+/* ============================================================
+   左侧树：全部展开 / 全部折叠
+   ============================================================ */
+$("#expandAllTree").addEventListener("click", () => {
+  document.querySelectorAll("#treeRoot .tree-node").forEach(n => {
+    if (n.querySelector(":scope > .tree-children")) n.classList.add("expanded");
+  });
+});
+$("#collapseAllTree").addEventListener("click", () => {
+  document.querySelectorAll("#treeRoot .tree-node").forEach(n => n.classList.remove("expanded"));
+});
+
+/* ============================================================
+   左侧目录树：图钉固定 / 悬停显示（自动隐藏）
+   ------------------------------------------------------------
+   - 默认固定：侧边栏常驻显示
+   - 点图钉取消固定：侧边栏滑出，鼠标移到最左边缘即临时显示，移出后隐藏
+   ============================================================ */
+const appMainEl = document.querySelector(".app-main");
+const sidebarEl = $("#sidebar");
+const sidebarEdge = $("#sidebarEdge");
+const pinBtn = $("#pinSidebar");
+
+function setSidebarPinned(pinned) {
+  appMainEl.classList.toggle("sidebar-collapsed", !pinned); // 取消固定 = 自动隐藏模式
+  sidebarEl.classList.remove("peek");                       // 复位临时显示
+  pinBtn.classList.toggle("pinned", pinned);
+  pinBtn.innerHTML = pinned ? ICONS.pin : ICONS.pinOff;
+  pinBtn.title = pinned
+    ? "已固定目录树栏，点击可取消固定（改为悬停显示）"
+    : "已取消固定，鼠标移到最左边缘可显示目录树栏；点击可重新固定";
+}
+
+pinBtn.addEventListener("click", () => {
+  setSidebarPinned(!pinBtn.classList.contains("pinned"));
+});
+
+// 初始为固定态：用新版渐变图钉图标覆盖 HTML 里硬编码的旧图标
+pinBtn.innerHTML = ICONS.pin;
+
+// 自动隐藏模式：鼠标移到最左边缘热区 → 滑出侧边栏
+sidebarEdge.addEventListener("mouseenter", () => {
+  if (appMainEl.classList.contains("sidebar-collapsed")) sidebarEl.classList.add("peek");
+});
+// 鼠标移出侧边栏 → 收回隐藏
+sidebarEl.addEventListener("mouseleave", () => {
+  if (appMainEl.classList.contains("sidebar-collapsed")) sidebarEl.classList.remove("peek");
+});
+
+/* ============================================================
+   当前目录搜索：名称 / URL / 文件夹名称（含子目录）
+   ============================================================ */
+// 拖拽收藏时 dragstart 写入了 text/plain；若松手在搜索框上，部分内核会把该文本
+// drop 进输入框并触发 input，误以为在搜索。这里阻止搜索框接收任何拖拽落入。
+$("#searchInput").addEventListener("dragover", (e) => { e.preventDefault(); });
+$("#searchInput").addEventListener("drop", (e) => { e.preventDefault(); });
+$("#searchInput").addEventListener("input", (e) => {
+  searchKeyword = e.target.value;
+  $("#searchClear").hidden = !searchKeyword;
+  renderBookmarks();
+});
+$("#searchClear").addEventListener("click", () => {
+  $("#searchInput").value = "";
+  searchKeyword = "";
+  $("#searchClear").hidden = true;
+  renderBookmarks();
+  $("#searchInput").focus();
+});
+
+/* ============================================================
+   浏览器收藏夹导入：解析 Netscape Bookmark HTML（<DL><DT>…）
+   ------------------------------------------------------------
+   主流浏览器导出的书签 HTML 标准结构：
+     <DT><H3>文件夹</H3>
+     <DL><p>
+       <DT><A HREF="https://…">链接</A>
+       <DT><H3>子文件夹</H3>
+       <DL><p>…</DL><p>
+     </DL><p>
+   导入策略（v4.1）：顶层目录名映射内置根目录（收藏夹栏 / 其他收藏夹 / 移动收藏夹），
+   内容一律追加到目标目录末尾；同级同名文件夹合并，链接仅在「同一落点文件夹下浏览器已有相同 URL」时去重；
+   只追加，不删除或改动任何现有数据。
+   ============================================================ */
+
+/** 收集当前 data 中全部 id（文件夹树 + 收藏），供新 id 去重 */
+function collectAllIds() {
+  const ids = new Set(data.bookmarks.map(b => b.id));
+  const walk = (list) => list.forEach(f => {
+    ids.add(f.id);
+    if (f.children && f.children.length) walk(f.children);
+  });
+  walk(data.folders);
+  return ids;
+}
+
+/** 生成不与现有数据冲突的唯一 id */
+function genId(ids, prefix) {
+  let i = 1, id;
+  do { id = prefix + (i++); } while (ids.has(id));
+  ids.add(id);
+  return id;
+}
+
+/** 导入顶层标题命中内置根目录类型：与浏览器根识别共用 ROOT_ALIASES，不再另设别名表 */
+function importRootType(title) {
+  return rootTypeFromTitle(title);
+}
+
+/** 点击「增量导入」时先弹出的目录对应确认文案（只列别名，不点名具体浏览器） */
+const IMPORT_CONFIRM_TEXT = [
+  "增量导入在不同浏览器的目录对应如下：",
+  "收藏夹栏== 收藏栏 == 书签栏",
+  "其他收藏 ==其它收藏 ==其他收藏夹== 其他书签",
+  "手机收藏夹 ==移动收藏夹 == 移动设备书签"
+].join("\n");
+
+/** 取内置根目录对应的 folder 对象（扩展环境外返回 null）。
+ *  优先按浏览器真实一级目录名匹配 data.folders 里的虚拟根——名称来自 getTree，最可靠；
+ *  browserRoots.folderType 在缓存帧里可能是旧值/失配，仅作兜底，避免全部落进 other。 */
+function importRootFolder(type) {
+  if (!IS_EXTENSION || !type) return null;
+  const aliases = ROOT_ALIASES[type] || [];
+  const byName = data.folders.find(f => f.virtualRoot
+    && aliases.some(a => a.toLowerCase() === String(f.name || "").trim().toLowerCase()));
+  if (byName) return byName;
+  const root = browserRoots.find(r => r.folderType === type);
+  if (!root) return null;
+  const hit = findFolder(root.internalId);
+  return hit ? hit.folder : null;
+}
+
+/** 默认落点：收藏夹栏 → 其他收藏夹 → 移动收藏夹；再兜底到第一个虚拟根，绝不落到数据顶层
+ *  （否则写回时 parentId 会用 ROOT_CHROME_ID，把所有一级目录挤进「其他收藏夹」）。 */
+function importFallbackFolder() {
+  return importRootFolder("bar") || importRootFolder("other") || importRootFolder("mobile")
+    || data.folders.find(f => f.virtualRoot) || null;
+}
+
+/** 检测导入文件顶层是否含「手机收藏夹」内置根别名（用于未激活时的降级目录选择） */
+function detectTopMobile(htmlText) {
+  const doc = new DOMParser().parseFromString(htmlText, "text/html");
+  const dl = doc.querySelector("dl");
+  if (!dl) return false;
+  const dts = dl.querySelectorAll(":scope > dt");
+  for (let i = 0; i < dts.length; i++) {
+    const h3 = dts[i].querySelector(":scope > h3");
+    if (h3 && importRootType((h3.textContent || "").trim()) === "mobile") return true;
+  }
+  return false;
+}
+
+/** 把新 id 追加到目标目录混合顺序表末尾，保证导入内容排在最后 */
+function appendOrder(folderId, id) {
+  const arr = getOrderArr(folderId);
+  if (arr && !arr.includes(id)) arr.push(id);
+}
+
+/** 解析 Netscape 书签 HTML，合并进 data 树，返回 { folders, bookmarks, skipped } 统计。
+ *  mobileFallbackType：移动收藏夹未激活时，用户选择的降级落点（"bar" 或 "other"）；为空则维持默认。 */
+function importBookmarks(htmlText, mobileFallbackType) {
+  const doc = new DOMParser().parseFromString(htmlText, "text/html");
+  const rootDl = doc.querySelector("dl");
+  if (!rootDl) return { folders: 0, bookmarks: 0, skipped: 0 };
+
+  const ids = collectAllIds();
+  const stats = { folders: 0, bookmarks: 0, skipped: 0 };
+  // 去重基准：只与浏览器现有书签对比，且必须落在同一个文件夹（同级同名）下才算重复。
+  // 用 folderId -> Set(url) 分组；导入文件内部的重复不写入这些集合，因此不会被互相跳过。
+  const existingByFolder = new Map();
+  data.bookmarks.forEach(b => {
+    if (!existingByFolder.has(b.folderId)) existingByFolder.set(b.folderId, new Set());
+    existingByFolder.get(b.folderId).add(b.url);
+  });
+
+  // 顶层散落链接与无法识别的顶层目录，统一落到收藏夹栏（本地模式落到数据顶层）
+  const fallback = importFallbackFolder();
+  const topList = fallback ? fallback.children : data.folders;
+  const topFolderId = fallback ? fallback.id : null;
+
+  /** 同级同名文件夹合并，否则新建并追加到末尾 */
+  const ensureFolder = (list, folderId, name) => {
+    let f = list.find(x => x.name === name);
+    if (f) return f;
+    f = { id: genId(ids, "folder"), name, children: [], childOrder: [] };
+    list.push(f);
+    appendOrder(folderId, f.id);
+    stats.folders++;
+    return f;
+  };
+
+  /** 追加一条收藏；仅当同一落点文件夹下浏览器已有相同 URL 才跳过（文件内部重复不跳过） */
+  const addBookmark = (folderId, name, url, icon) => {
+    if (!url) return;
+    const bucket = existingByFolder.get(folderId);
+    if (bucket && bucket.has(url)) { stats.skipped++; return; }
+    const id = genId(ids, "bm");
+    data.bookmarks.push({ id, name, url, folderId, icon });
+    if (icon) iconMap[url] = icon;
+    appendOrder(folderId, id);
+    stats.bookmarks++;
+  };
+
+  /** 解析一个 <DL>；list 为当前落点的 children，folderId 为落点 id，isTop 表示是否为导入文件顶层 */
+  const parseDl = (dl, list, folderId, isTop) => {
+    const dts = dl.querySelectorAll(":scope > dt");
+    dts.forEach(dt => {
+      const h3 = dt.querySelector(":scope > h3");
+      const a = dt.querySelector(":scope > a[href]");
+      const childDl = dt.querySelector(":scope > dl");
+
+      if (h3) {
+        const name = (h3.textContent || "未命名文件夹").trim();
+        // 只有顶层才做内置根目录映射；子层级同名的按普通文件夹处理
+        const rootType = isTop ? importRootType(name) : null;
+        let rootFolder = rootType ? importRootFolder(rootType) : null;
+        // 移动收藏夹未激活（API 读不到空的移动收藏夹）时，按用户选择的降级目录落点，
+        // 并在该目录下保留一个同名子文件夹，便于日后在浏览器里手动搬回移动收藏夹。
+        if (isTop && rootType === "mobile" && !rootFolder && mobileFallbackType) {
+          const fallbackRoot = importRootFolder(mobileFallbackType);
+          if (fallbackRoot) {
+            const mobileFolder = ensureFolder(fallbackRoot.children, fallbackRoot.id, name);
+            if (childDl) parseDl(childDl, mobileFolder.children, mobileFolder.id, false);
+            return;
+          }
+        }
+        if (rootFolder) {
+          if (childDl) parseDl(childDl, rootFolder.children, rootFolder.id, false);
+        } else {
+          const f = ensureFolder(list, folderId, name);
+          if (childDl) parseDl(childDl, f.children, f.id, false);
+        }
+      } else if (a) {
+        const url = a.getAttribute("href") || "";
+        const name = (a.textContent || url).trim();
+        // 书签 HTML 中的 ICON 可能是 base64 图标或图标 URL
+        const icon = a.getAttribute("ICON") || a.getAttribute("ICON_URI") || a.getAttribute("ICON_URL") || "";
+        addBookmark(folderId, name, url, icon);
+      } else if (childDl) {
+        // 无标题包裹的 <dl> → 递归到同一层级
+        parseDl(childDl, list, folderId, isTop);
+      }
+    });
+  };
+
+  parseDl(rootDl, topList, topFolderId, true);
+  return stats;
+}
+
+/* ---------- 导入：只追加，不删除任何现有收藏 ---------- */
+/** 弹出「手机收藏夹」落点选择弹窗，返回用户选择的内置根类型（"bar" / "other"） */
+let mobileFallbackResolve = null;
+function askMobileFallback() {
+  $("#mobileFallbackModal").classList.add("show");
+  return new Promise(resolve => { mobileFallbackResolve = resolve; });
+}
+function settleMobileFallback(type) {
+  $("#mobileFallbackModal").classList.remove("show");
+  if (mobileFallbackResolve) { const r = mobileFallbackResolve; mobileFallbackResolve = null; r(type); }
+}
+$("#mobileFallbackBar").addEventListener("click", () => settleMobileFallback("bar"));
+$("#mobileFallbackOther").addEventListener("click", () => settleMobileFallback("other"));
+
+$("#btnImportAppend").addEventListener("click", () => {
+  // 先说明不同浏览器的目录对应关系，用户确认后才弹出文件选择框
+  if (!window.confirm(IMPORT_CONFIRM_TEXT)) return;
+  $("#importFile").click();
+});
+
+// 选择文件后读取并解析
+$("#importFile").addEventListener("change", (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    // 导入前先刷新一次浏览器收藏夹：确保内存中的一级目录（虚拟根）与浏览器实际一致。
+    // 若刚清空/删除过一级目录却没刷新，内存里可能已无虚拟根，直接导入会因找不到落点
+    // 而全部挤进「其他收藏夹」；从浏览器读回完整根目录后再导入即可正确归位。
+    if (IS_EXTENSION) {
+      try { await reloadFromBrowser(); }
+      catch (err) { console.warn("[import] 导入前刷新浏览器收藏夹失败", err); }
+    }
+    // 移动端收藏夹在部分浏览器未激活时 API 完全读不到、也无法写入（电脑端通常不显示该目录）。
+    // 此时若导入文件含「手机收藏夹」，弹出两个明确选项让用户选落点，避免静默降级。
+    let mobileFallbackType = null;
+    if (IS_EXTENSION && detectTopMobile(reader.result) && !importRootFolder("mobile")) {
+      mobileFallbackType = await askMobileFallback();
+    }
+    const result = importBookmarks(reader.result, mobileFallbackType);
+    normalizeOrder(); // 新内容已追加到各目录 children 末尾，这里补齐混合顺序表
+    renderTree();
+    clearSelection();
+    selectFolder(currentFolderId);
+    save();
+    if (result.folders || result.bookmarks) {
+      const dup = result.skipped ? `，跳过 ${result.skipped} 条重复链接` : "";
+      alert(`导入完成：新增 ${result.bookmarks} 条收藏、${result.folders} 个文件夹${dup}`);
+    } else if (result.skipped) {
+      alert(`导入完成：${result.skipped} 条链接已存在，未重复添加`);
+    } else {
+      alert("未解析到有效收藏（文件中没有标准的 Netscape <A>/<H3> 书签结构）");
+    }
+  };
+  reader.readAsText(file, "UTF-8");
+  e.target.value = ""; // 允许重复选择同一文件
+});
+
+/* ============================================================
+   导出：当前 data 树 → 标准 Netscape Bookmark HTML
+   ------------------------------------------------------------
+   生成浏览器可直接导入的 HTML，通过 <a download> 触发下载。
+   ============================================================ */
+/** 生成标准 Netscape 书签 HTML 文本。
+ *  顺序严格沿用界面显示的混合顺序表：顶层 data.rootOrder、各目录 folder.childOrder；
+ *  文件夹与收藏交叉输出；三个内置根目录各自作为一级文件夹输出，回环导入时才能按别名归位。 */
+function buildExportHtml() {
+  const esc = (s) => String(s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const ts = Math.floor(Date.now() / 1000);
+  const iconAttr = (b) => b.icon ? ` ICON="${esc(b.icon)}"` : "";
+
+  // 按父目录预分组：避免逐层重复 filter 全量收藏
+  const linksByFolder = new Map();
+  data.bookmarks.forEach(b => {
+    const key = (b.folderId === null || b.folderId === undefined) ? ROOT_ORDER_KEY : b.folderId;
+    if (!linksByFolder.has(key)) linksByFolder.set(key, []);
+    linksByFolder.get(key).push(b);
+  });
+  const linksOf = folderId => linksByFolder.get(
+    (folderId === null || folderId === undefined) ? ROOT_ORDER_KEY : folderId
+  ) || [];
+
+  /** 与 currentItems() 一致：按混合顺序表列出该目录的直接子项（文件夹 + 收藏） */
+  const orderedItems = (folderId, folders) => {
+    const byId = new Map();
+    folders.forEach(f => byId.set(f.id, { kind: "folder", data: f }));
+    linksOf(folderId).forEach(b => byId.set(b.id, { kind: "bm", data: b }));
+    const order = getOrderArr(folderId) || [];
+    const out = [], seen = new Set();
+    order.forEach(id => {
+      if (byId.has(id) && !seen.has(id)) { out.push(byId.get(id)); seen.add(id); }
+    });
+    byId.forEach((item, id) => { if (!seen.has(id)) out.push(item); }); // 顺序表遗漏的追加到末尾
+    return out;
+  };
+
+  /** 输出一层条目；内置根目录也输出为一级文件夹，三个目录各自成组，回环导入才能归位 */
+  const emitItems = (folderId, folders, indent) => orderedItems(folderId, folders).map(item => {
+    if (item.kind === "bm") {
+      const b = item.data;
+      return `${indent}<DT><A HREF="${esc(b.url)}" ADD_DATE="${ts}"${iconAttr(b)}>${esc(b.name)}</A>\n`;
+    }
+    const f = item.data;
+    const kids = f.children || [];
+    return `${indent}<DT><H3 ADD_DATE="${ts}">${esc(f.name)}</H3>\n`
+      + `${indent}<DL><p>\n`
+      + emitItems(f.id, kids, indent + "    ")
+      + `${indent}</DL><p>\n`;
+  }).join("");
+
+  let html = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<!-- This is an automatically generated file.
+     It will be read and overwritten.
+     DO NOT EDIT! -->
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE>
+<H1>Bookmarks</H1>
+<DL><p>`;
+
+  html += emitItems(null, data.folders, "    ");
+  html += `</DL><p>`;
+  return html;
+}
+
+/** 保存导出：优先用系统保存窗口选位置，不支持则回退到下载 */
+async function saveExport(name) {
+  const html = buildExportHtml();
+  if (window.showSaveFilePicker) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [{ description: "HTML 书签文件", accept: { "text/html": [".html", ".htm"] } }]
+      });
+      const writable = await handle.createWritable();
+      await writable.write(html);
+      await writable.close();
+      return true;
+    } catch (err) {
+      if (err && err.name === "AbortError") return false; // 用户取消
+      // 其它错误 → 回退到普通下载
+    }
+  }
+  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return true;
+}
+
+$("#btnExport").addEventListener("click", async () => {
+  // 不再弹命名弹窗：直接调系统保存窗口（选位置 + 编辑文件名）
+  const name = `bookmarks-${new Date().toISOString().slice(0, 10)}.html`;
+  const ok = await saveExport(name);
+  if (!ok) return; // 用户取消了保存
+
+  // 根据设置决定是否跳转到浏览器导入界面（默认不跳转）
+  if (readSettingJumpImport()) {
+    setSaveState("已导出 " + name + " · 已打开浏览器导入页，请选择刚下载的文件导入", "ok");
+    try {
+      if (chrome && chrome.tabs && chrome.tabs.create) {
+        chrome.tabs.create({ url: "chrome://settings/importExportBookmark" });
+      } else {
+        window.open("chrome://settings/importExportBookmark", "_blank");
+      }
+    } catch (e) {
+      setSaveState("已导出，请手动打开浏览器设置 → 导入/导出收藏夹 导入", "warn");
+    }
+  } else {
+    setSaveState("已导出 " + name, "ok");
+  }
+});
+
+/* ============================================================
+   设置：导出后是否跳转浏览器导入界面（默认关闭）
+   ============================================================ */
+const SETTING_JUMP_IMPORT_KEY = "bookmarkManager:exportJumpImport";
+
+function readSettingJumpImport() {
+  try {
+    return localStorage.getItem(SETTING_JUMP_IMPORT_KEY) === "1";
+  } catch (e) { return false; }
+}
+
+function writeSettingJumpImport(val) {
+  try {
+    localStorage.setItem(SETTING_JUMP_IMPORT_KEY, val ? "1" : "0");
+  } catch (e) { /* 忽略 */ }
+}
+
+// 打开设置弹窗：回填当前复选框状态
+$("#btnSettings").addEventListener("click", () => {
+  $("#settingJumpImport").checked = readSettingJumpImport();
+  $("#settingsModal").classList.add("show");
+});
+
+// 复选框变化即时保存（关闭弹窗即生效）
+$("#settingJumpImport").addEventListener("change", (e) => {
+  writeSettingJumpImport(e.target.checked);
+});
+
+// 关闭设置弹窗
+$("#settingsClose").addEventListener("click", () => $("#settingsModal").classList.remove("show"));
+
+
+/* ============================================================
+   v4.10 备份/回退面板事件
+   ============================================================ */
+$("#btnBackup").addEventListener("click", () => {
+  $("#backupModal").classList.add("show");
+  renderBackupPanel();
+});
+$("#backupClose").addEventListener("click", () => $("#backupModal").classList.remove("show"));
+$("#backupModal").addEventListener("click", (e) => {
+  if (e.target === $("#backupModal")) $("#backupModal").classList.remove("show");
+});
+$("#backupExport").addEventListener("click", () => $("#btnExport").click());
+$("#backupNow").addEventListener("click", async () => {
+  const btn = $("#backupNow");
+  btn.disabled = true;
+  await recordBackup("立即备份 · 全量备份", "base");
+  await renderBackupPanel();
+  btn.disabled = false;
+});
+$("#backupList").addEventListener("click", async (e) => {
+  const btn = e.target.closest(".backup-restore");
+  if (!btn) return;
+  const id = btn.getAttribute("data-id");
+  const row = btn.closest(".backup-item");
+  const time = row ? (row.querySelector(".backup-time") || {}).textContent : "";
+  if (!confirm("确定回退到 " + (time || "该备份") + " 的收藏状态吗？\n\n将写回浏览器收藏夹：这段时间之后新增的内容会被移除、被删的内容会恢复。建议先点「立即备份」保存当前状态。")) return;
+  btn.disabled = true;
+  btn.textContent = "回退中…";
+  try {
+    await restoreBackup(id);
+    $("#backupModal").classList.remove("show");
+    setSaveState("已回退到 " + (time || "所选备份") + " · " + fmtTime(new Date()), "ok");
+  } catch (err) {
+    alert("回退失败：" + (err && err.message ? err.message : "未知错误"));
+    btn.disabled = false;
+    btn.textContent = "回退到此";
+  }
+});
+
+
+$("#settingsModal").addEventListener("click", (e) => {
+  if (e.target === $("#settingsModal")) $("#settingsModal").classList.remove("show");
+});
+
+/* ============================================================
+   添加收藏：右上角按钮 → 弹窗表单 → 新增到当前文件夹
+   ============================================================ */
+function showAddModal() {
+  $("#addName").value = "";
+  $("#addUrl").value = "";
+  // 扩展里页面根目录映射到「其他收藏夹」，避免收藏落到浏览器外
+  const hit = findFolder(effectiveTargetId(currentFolderId));
+  $("#addTargetFolder").textContent = hit ? hit.folder.name : "收藏夹（根目录）";
+  $("#addModal").classList.add("show");
+  setTimeout(() => $("#addName").focus(), 30);
+}
+
+function confirmAddBookmark() {
+  const name = $("#addName").value.trim();
+  const url = $("#addUrl").value.trim();
+  if (!name) { alert("请输入收藏名称"); return; }
+  if (!url) { alert("请输入链接 URL"); return; }
+  const ids = collectAllIds();
+  data.bookmarks.push({ id: genId(ids, "bm"), name, url, folderId: effectiveTargetId(currentFolderId) });
+  $("#addModal").classList.remove("show");
+  renderTree();
+  renderBookmarks();
+  save();
+}
+
+$("#btnAdd").addEventListener("click", showAddModal);
+$("#addCancel").addEventListener("click", () => $("#addModal").classList.remove("show"));
+$("#addConfirm").addEventListener("click", confirmAddBookmark);
+// 弹窗内 Enter 快捷确认（输入法组词时按 Enter 只确认候选词，不提交表单）
+$("#addModal").addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter") { e.preventDefault(); confirmAddBookmark(); }
+});
+// 点击遮罩空白处 = 取消
+$("#addModal").addEventListener("click", (e) => {
+  if (e.target === $("#addModal")) $("#addModal").classList.remove("show");
+});
+
+/* ============================================================
+   文件夹管理：新建 / 右键重命名 / 右键删除
+   ============================================================ */
+let ctxFolderId = null;
+const folderMenu = $("#folderMenu");
+
+function hideFolderMenu() {
+  folderMenu.classList.remove("show");
+  ctxFolderId = null;
+}
+
+/** 递归收集文件夹及其所有后代 id */
+function collectFolderTreeIds(folderId, out = []) {
+  out.push(folderId);
+  const hit = findFolder(folderId);
+  if (hit && hit.folder.children) {
+    hit.folder.children.forEach(c => collectFolderTreeIds(c.id, out));
+  }
+  return out;
+}
+
+/** 从文件夹树中移除指定 id 的文件夹 */
+function removeFolderFromList(list, id) {
+  const i = list.findIndex(f => f.id === id);
+  if (i >= 0) { list.splice(i, 1); return true; }
+  for (const f of list) {
+    if (f.children && removeFolderFromList(f.children, id)) return true;
+  }
+  return false;
+}
+
+/** 删除文件夹（含子文件夹与其中的收藏），二次确认 */
+function confirmDeleteFolder(id) {
+  const hit = findFolder(id);
+  if (!hit) return;
+  if (hit.folder.virtualRoot) {
+    showConfirm({
+      title: "浏览器内置目录",
+      bodyHtml: "「" + escHtml(hit.folder.name) + "」是浏览器内置目录，不能删除。",
+      confirmText: "知道了",
+      danger: false,
+      onConfirm: () => {}
+    });
+    return;
+  }
+  const ids = collectFolderTreeIds(id);
+  const bmCount = data.bookmarks.filter(b => ids.includes(b.folderId)).length;
+  const subCount = ids.length - 1;
+  showConfirm({
+    title: "删除文件夹",
+    bodyHtml: `确定要删除文件夹「<b>${escHtml(hit.folder.name)}</b>」吗？<br>` +
+      `其中的 <b>${subCount}</b> 个子文件夹和 <b>${bmCount}</b> 条收藏将一并删除，此操作不可撤销。`,
+    confirmText: "确认删除",
+    onConfirm: () => {
+      removeFolderFromList(data.folders, id);
+      data.bookmarks = data.bookmarks.filter(b => !ids.includes(b.folderId));
+      if (currentFolderId !== null && ids.includes(currentFolderId)) currentFolderId = null;
+      renderTree();
+      if (currentFolderId === null) selectFolder(null); // 当前目录被删则回到根目录
+      else renderBookmarks();
+      save();
+    }
+  });
+}
+
+/** 文件夹行内重命名：area="tree" 编辑左侧树节点，area="card" 编辑右侧文件夹卡片 */
+function startFolderRename(folderId, area = "tree") {
+  const hit = findFolder(folderId);
+  if (!hit) return;
+  if (hit.folder.virtualRoot) {
+    setSaveState("浏览器内置目录不能重命名", "error");
+    return;
+  }
+  // 先把其他正在编辑的输入框提交掉，避免同时存在多个
+  document.querySelectorAll(".inline-input").forEach(inp => inp.blur());
+
+  let targetEl = null;
+  if (area === "card") {
+    const card = Array.from(document.querySelectorAll(".folder-card"))
+      .find(el => el.dataset.folderId === folderId);
+    if (card) targetEl = card.querySelector(".bm-name");
+  }
+  if (!targetEl) {
+    const row = Array.from(document.querySelectorAll(".tree-row"))
+      .find(r => r.dataset.id === folderId);
+    if (row) targetEl = row.querySelector(".node-name");
+  }
+  if (!targetEl) return;
+
+  const input = document.createElement("input");
+  input.className = "inline-input";
+  input.type = "text";
+  input.value = hit.folder.name;
+  input.spellcheck = false;
+  const original = input.value;
+  let finished = false;
+
+  targetEl.style.display = "none";
+  targetEl.parentNode.insertBefore(input, targetEl);
+  input.focus();
+  input.select(); // 新建的"新建文件夹"可直接输入覆盖
+
+  function finish(commit) {
+    if (finished) return;
+    finished = true;
+    const val = input.value.trim();
+    input.remove();
+    targetEl.style.display = "";
+    if (commit && val && val !== original) {
+      hit.folder.name = val;
+      save();
+      renderTree();          // 刷新左侧名称（展开状态会被保留）
+      renderBookmarks();     // 刷新右侧文件夹卡片名称
+      if (currentFolderId === folderId) $("#currentFolderName").textContent = val;
+    }
+  }
+
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("mousedown", (e) => e.stopPropagation());
+  input.addEventListener("keydown", (e) => {
+    // 输入法组词时按 Enter 只确认候选词
+    if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); finish(true); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
+    else e.stopPropagation();
+  });
+  input.addEventListener("blur", () => finish(true)); // 点击空白处自动保存
+}
+
+/** 查找某文件夹的父 id：未找到返回 undefined，根目录返回 null */
+function findParentFolderId(id, list = data.folders, parentId = null) {
+  for (const f of list) {
+    if (f.id === id) return parentId;
+    if (f.children && f.children.length) {
+      const hit = findParentFolderId(id, f.children, f.id);
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+}
+
+/** 在指定父目录的列表最上面插入待命名文件夹，并立即进入行内编辑 */
+function addFolderAtTop(parentId, area = "card") {
+  parentId = effectiveTargetId(parentId);
+  const parentHit = findFolder(parentId);
+  const siblings = parentHit ? parentHit.folder.children : data.folders;
+  const folder = { id: genId(collectAllIds(), "folder"), name: "新建文件夹", children: [] };
+  siblings.unshift(folder);
+  save(); // 先落盘占位；命名完成后再保存一次
+
+  renderTree();
+  if (parentHit) {
+    const node = Array.from(document.querySelectorAll(".tree-node"))
+      .find(n => n.dataset.id === parentId);
+    if (node) node.classList.add("expanded");
+  }
+  if (parentId !== currentFolderId) selectFolder(parentId);
+  else renderBookmarks();
+
+  startFolderRename(folder.id, area);
+}
+
+let ctxParentId = null;    // 「添加文件夹」要插入的父目录（null = 根目录）
+let ctxArea = "card";      // 重命名优先编辑哪一侧："tree" | "card"
+
+/** 打开通用右键菜单：folderId 非空显示编辑/删除/添加文件夹三项，否则显示添加收藏、添加文件夹两项 */
+function openFolderMenu(e, { folderId = null, parentId = null, area = "card" } = {}) {
+  e.preventDefault();
+  e.stopPropagation();
+  ctxFolderId = folderId;
+  ctxParentId = parentId;
+  ctxArea = area;
+  const isFolder = !!folderId;
+  const isVirtual = folderId ? isVirtualRoot(folderId) : false;
+  $("#ctxRename").style.display = (isFolder && !isVirtual) ? "" : "none";
+  $("#ctxDelete").style.display = (isFolder && !isVirtual) ? "" : "none";
+  // 「添加收藏」只在空白处右键出现
+  $("#ctxAddBm").style.display = isFolder ? "none" : "";
+  folderMenu.style.left = Math.min(e.clientX, window.innerWidth - 170) + "px";
+  folderMenu.style.top = Math.min(e.clientY, window.innerHeight - 150) + "px";
+  folderMenu.classList.add("show");
+}
+
+// 右侧展示区：右键文件夹卡片 → 编辑 / 删除 / 添加；右键空白处 → 仅添加（当前目录下）
+$("#bookmarkList").addEventListener("contextmenu", (e) => {
+  const card = e.target.closest(".folder-card");
+  if (card) {
+    openFolderMenu(e, { folderId: card.dataset.folderId, parentId: currentFolderId, area: "card" });
+  } else if (e.target.closest(".bookmark-item")) {
+    e.stopPropagation(); // 收藏链接保留浏览器默认菜单
+    return;
+  } else {
+    openFolderMenu(e, { folderId: null, parentId: currentFolderId, area: "card" });
+  }
+});
+
+// 当前目录标题/路径：右键 → 在当前目录下添加文件夹
+["#currentFolderName", "#currentFolderPath"].forEach(sel => {
+  $(sel).addEventListener("contextmenu", (e) => {
+    openFolderMenu(e, { folderId: null, parentId: currentFolderId, area: "card" });
+  });
+});
+
+// 左侧树：右键文件夹 → 编辑 / 删除 / 添加（同级最上面）；右键根目录或空白处 → 仅添加
+$("#treeRoot").addEventListener("contextmenu", (e) => {
+  const row = e.target.closest(".tree-row");
+  if (!row || row.dataset.id === ROOT_ID) {
+    openFolderMenu(e, { folderId: null, parentId: null, area: "tree" });
+    return;
+  }
+  // 右键某个文件夹后「添加文件夹」→ 建在它的下级（而不是同级）
+  openFolderMenu(e, {
+    folderId: row.dataset.id,
+    parentId: row.dataset.id,
+    area: "tree"
+  });
+});
+
+// 右侧其它空白区域（含空目录提示、标题栏留白）：同样视为在当前目录下添加
+$(".content").addEventListener("contextmenu", (e) => {
+  if (e.target.closest(".grid-toolbar")) return;
+  openFolderMenu(e, { folderId: null, parentId: currentFolderId, area: "card" });
+});
+
+// 左侧树的留白区域：右键视为在根目录添加
+$(".sidebar").addEventListener("contextmenu", (e) => {
+  openFolderMenu(e, { folderId: null, parentId: null, area: "tree" });
+});
+
+// 点击空白处 / Esc / 滚动 / 窗口失焦：关闭右键菜单
+document.addEventListener("click", (e) => {
+  if (!folderMenu.contains(e.target)) hideFolderMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") hideFolderMenu();
+});
+window.addEventListener("scroll", hideFolderMenu, true);
+window.addEventListener("blur", hideFolderMenu);
+
+$("#ctxRename").addEventListener("click", () => {
+  const id = ctxFolderId, area = ctxArea;
+  hideFolderMenu();
+  startFolderRename(id, area);
+});
+$("#ctxDelete").addEventListener("click", () => {
+  const id = ctxFolderId;
+  hideFolderMenu();
+  confirmDeleteFolder(id);
+});
+$("#ctxAdd").addEventListener("click", () => {
+  const parentId = ctxParentId, area = ctxArea;
+  hideFolderMenu();
+  addFolderAtTop(parentId, area);
+});
+$("#ctxAddBm").addEventListener("click", () => {
+  hideFolderMenu();
+  showAddModal();
+});
+
+/* ---------- 新建文件夹 ---------- */
+function showNewFolderModal() {
+  $("#newFolderName").value = "";
+  const hit = findFolder(effectiveTargetId(currentFolderId));
+  $("#newFolderParent").textContent = hit ? hit.folder.name : "收藏夹（根目录）";
+  $("#newFolderModal").classList.add("show");
+  setTimeout(() => $("#newFolderName").focus(), 30);
+}
+
+function confirmNewFolder() {
+  let name = $("#newFolderName").value.trim();
+  if (!name) { alert("请输入文件夹名称"); return; }
+
+  const parentId = effectiveTargetId(currentFolderId);
+  const parentHit = findFolder(parentId);
+  const siblings = parentHit
+    ? (parentHit.folder.children || [])
+    : data.folders;
+  // 同级同名自动加序号，避免重复
+  if (siblings.some(f => f.name === name)) {
+    let i = 2;
+    while (siblings.some(f => f.name === name + i)) i++;
+    name = name + i;
+  }
+
+  const folder = { id: genId(collectAllIds(), "folder"), name, children: [] };
+  if (parentHit) parentHit.folder.children.push(folder);
+  else data.folders.push(folder);
+
+  $("#newFolderModal").classList.remove("show");
+  renderTree();
+  if (parentHit) {
+    const parentNode = Array.from(document.querySelectorAll(".tree-node"))
+      .find(n => n.dataset.id === parentId);
+    if (parentNode) parentNode.classList.add("expanded");
+  }
+  selectFolder(folder.id);
+  save();
+}
+
+$("#btnNewFolder").addEventListener("click", showNewFolderModal);
+$("#newFolderCancel").addEventListener("click", () => $("#newFolderModal").classList.remove("show"));
+$("#newFolderConfirm").addEventListener("click", confirmNewFolder);
+$("#newFolderModal").addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter") { e.preventDefault(); confirmNewFolder(); }
+});
+$("#newFolderModal").addEventListener("click", (e) => {
+  if (e.target === $("#newFolderModal")) $("#newFolderModal").classList.remove("show");
+});
+
+/* ============================================================
+   多选：批量移动 / 批量删除 / 全选
+   ============================================================ */
+$("#multiToggle").addEventListener("change", (e) => {
+  multiSelectMode = e.target.checked;
+  if (!multiSelectMode) clearSelection();
+  renderBookmarks();
+  syncSelectionUI();
+});
+
+$("#btnSelectAll").addEventListener("click", () => {
+  const items = currentItems();
+  const allSelected = items.length > 0 &&
+    items.every(it => selectedKeys.has(itemKey(it.kind, it.data.id)));
+  items.forEach(it => {
+    const key = itemKey(it.kind, it.data.id);
+    if (allSelected) selectedKeys.delete(key);
+    else selectedKeys.add(key);
+  });
+  syncSelectionUI();
+});
+
+/** 只改数据、不渲染的文件夹移动（供批量操作使用） */
+function moveFolderQuiet(folderId, targetId) {
+  if (folderId === targetId) return false;
+  if (targetId !== null && collectFolderTreeIds(folderId).includes(targetId)) return false;
+  const parentId = findParentFolderId(folderId);
+  if (parentId === undefined) return false;
+  const parentHit = findFolder(parentId);
+  const targetHit = targetId === null ? null : findFolder(targetId);
+  if (targetId !== null && !targetHit) return false;
+  if (parentId !== null && !parentHit) return false;
+
+  const sourceList = parentId === null ? data.folders : parentHit.folder.children;
+  const targetList = targetHit
+    ? (targetHit.folder.children || (targetHit.folder.children = []))
+    : data.folders;
+  const idx = sourceList.findIndex(f => f.id === folderId);
+  if (idx < 0) return false;
+  const [folder] = sourceList.splice(idx, 1);
+  targetList.push(folder);
+  return true;
+}
+
+/** 批量移动：弹窗中的可折叠目录树（默认全部折叠） */
+let moveTargetId = null; // null = 根目录
+
+function buildMoveTree() {
+  const wrap = $("#moveTree");
+  wrap.innerHTML = "";
+  moveTargetId = null; // 默认选中根目录
+  // 所有文件夹都允许点击选中；非法目标（自身/后代）在确认时自动跳过，不再置灰
+
+
+  // 根目录行（始终可选）
+  const rootRow = document.createElement("div");
+  rootRow.className = "move-tree-row selected";
+  const rootArrow = document.createElement("span");
+  rootArrow.className = "arrow arrow-leaf";
+  rootArrow.textContent = "▶";
+  const rootIco = document.createElement("span");
+  rootIco.className = "tree-ico";
+  rootIco.innerHTML = ICONS.home;
+  const rootLabel = document.createElement("span");
+  rootLabel.textContent = "收藏夹（根目录）";
+  rootRow.append(rootArrow, rootIco, rootLabel);
+  rootRow.addEventListener("click", () => {
+    moveTargetId = null;
+    wrap.querySelectorAll(".move-tree-row.selected").forEach(r => r.classList.remove("selected"));
+    rootRow.classList.add("selected");
+  });
+  wrap.appendChild(rootRow);
+
+  /** 递归创建一个文件夹节点 */
+  const makeNode = (folder) => {
+    const node = document.createElement("div");
+    node.className = "move-tree-node collapsed"; // ★ 默认折叠
+    const row = document.createElement("div");
+    row.className = "move-tree-row";
+
+    const hasChildren = !!(folder.children && folder.children.length);
+    const arrow = document.createElement("span");
+    arrow.className = "arrow" + (hasChildren ? "" : " arrow-leaf");
+    arrow.textContent = "▶";
+    arrow.title = hasChildren ? "展开 / 折叠下级" : "";
+    arrow.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!hasChildren) return;
+      node.classList.toggle("collapsed");
+      node.classList.toggle("expanded");
+    });
+
+    const ico = document.createElement("span");
+    ico.className = "tree-ico";
+    ico.innerHTML = folderIconSvg(folder.virtualRoot);
+    const label = document.createElement("span");
+    label.textContent = folder.name;
+    row.append(arrow, ico, label);
+
+    // 任何文件夹都可点击选中（含一级目录），非法目标在确认时跳过
+    row.addEventListener("click", () => {
+      moveTargetId = folder.id;
+      wrap.querySelectorAll(".move-tree-row.selected").forEach(r => r.classList.remove("selected"));
+      row.classList.add("selected");
+    });
+
+    node.appendChild(row);
+    if (hasChildren) {
+      const children = document.createElement("div");
+      children.className = "move-tree-children";
+      folder.children.forEach(c => children.appendChild(makeNode(c)));
+      node.appendChild(children);
+    }
+    return node;
+  };
+
+  data.folders.forEach(f => wrap.appendChild(makeNode(f)));
+}
+
+$("#btnBatchMove").addEventListener("click", () => {
+  if (!selectedKeys.size) { alert("请先勾选要移动的收藏或文件夹"); return; }
+  buildMoveTree();
+  $("#moveTip").textContent = `已选中 ${selectedKeys.size} 项（点三角展开下级；若目标为所选文件夹自身或其子级，该项会自动跳过）`;
+  $("#moveModal").classList.add("show");
+});
+$("#moveCancel").addEventListener("click", () => $("#moveModal").classList.remove("show"));
+$("#moveModal").addEventListener("click", (e) => {
+  if (e.target === $("#moveModal")) $("#moveModal").classList.remove("show");
+});
+$("#moveConfirm").addEventListener("click", () => {
+  const targetId = moveTargetId;
+  let moved = 0, skipped = 0;
+  selectedKeys.forEach(key => {
+    const split = key.indexOf(":");
+    const type = key.slice(0, split), id = key.slice(split + 1);
+    if (type === "bm") {
+      const bm = data.bookmarks.find(b => b.id === id);
+      if (bm) { bm.folderId = targetId; moved++; }
+    } else if (moveFolderQuiet(id, targetId)) {
+      moved++;
+    } else {
+      skipped++; // 目标为自身或其子文件夹
+    }
+  });
+  $("#moveModal").classList.remove("show");
+  clearSelection();
+  renderTree();
+  selectFolder(currentFolderId);
+  save();
+  if (moved) setSaveState(`已移动 ${moved} 项${skipped ? `，跳过 ${skipped} 项` : ""}`, "ok");
+});
+
+/** 批量删除：文件夹级联删除、收藏一并移除 */
+$("#btnBatchDelete").addEventListener("click", () => {
+  if (!selectedKeys.size) { alert("请先勾选要删除的收藏或文件夹"); return; }
+  const bmIds = [], folderIds = [];
+  selectedKeys.forEach(key => {
+    const split = key.indexOf(":");
+    const type = key.slice(0, split), id = key.slice(split + 1);
+    if (type === "bm") bmIds.push(id); else folderIds.push(id);
+  });
+  const allFolderIds = new Set();
+  folderIds.forEach(id => collectFolderTreeIds(id).forEach(x => allFolderIds.add(x)));
+  const extraBmCount = data.bookmarks.filter(b =>
+    !bmIds.includes(b.id) && allFolderIds.has(b.folderId)).length;
+
+  showConfirm({
+    title: "批量删除",
+    bodyHtml: `确定删除选中的 <b>${bmIds.length}</b> 条收藏、<b>${folderIds.length}</b> 个文件夹吗？` +
+      (extraBmCount ? `<br>文件夹内另有 <b>${extraBmCount}</b> 条收藏会一并删除。` : "") +
+      `<br>此操作不可撤销。`,
+    confirmText: "确认删除",
+    onConfirm: () => {
+      folderIds.forEach(id => removeFolderFromList(data.folders, id));
+      data.bookmarks = data.bookmarks.filter(b =>
+        !bmIds.includes(b.id) && !allFolderIds.has(b.folderId));
+      if (currentFolderId !== null && allFolderIds.has(currentFolderId)) currentFolderId = null;
+      clearSelection();
+      renderTree();
+      selectFolder(currentFolderId);
+      save();
+    }
+  });
+});
+
+/* ============================================================
+   扩展环境：管理范围提示
+   ============================================================ */
+/** 侧栏标题里的目录名取浏览器真实标题，不写死；缓存帧和真实帧都会调用 */
+function updateSidebarTitle() {
+  if (!IS_EXTENSION) return;
+  const names = browserRoots.map(r => r.name || ROOT_LABELS[r.folderType] || "收藏夹");
+  $("#sidebarTitle").textContent = "浏览器收藏夹 · 全部目录"
+    + (names.length ? "（" + names.join(" / ") + "）" : "");
+}
+
+/* 兼容提示条：关闭 / 重试同步 / 导出备份 / 放弃本地副本并重新读取浏览器 */
+if ($("#compatClose")) $("#compatClose").addEventListener("click", hideCompatBanner);
+if ($("#compatRetry")) $("#compatRetry").addEventListener("click", () => { retryBrowserSync(); });
+if ($("#compatExport")) $("#compatExport").addEventListener("click", () => $("#btnExport").click());
+if ($("#compatReload")) $("#compatReload").addEventListener("click", async () => {
+  const beforeId = currentFolderId; // 记住点击前所在目录，重新读取后恢复到它
+  clearLocalEdit();
+  hideCompatBanner();
+  try {
+    await reloadFromBrowser();
+    renderTree();
+    // 若点击前的目录仍存在则继续停留在它，否则退回默认
+    const keepId = (beforeId === null || findFolder(beforeId)) ? beforeId : defaultOpenFolderId();
+    selectFolder(keepId);
+    setSaveState("已重新读取浏览器收藏夹", "ok");
+  } catch (err) {
+    setSaveState("重新读取失败：" + (err && err.message ? err.message : "未知错误"), "error");
+  }
+});
+
+/* ============================================================
+   初始化：默认展示根目录
+   ============================================================ */
+async function init() {
+  loadIconMap();
+  // 尽早恢复列数（唯一入口，在任何渲染前生效，避免刷新后先按默认值渲染再跳变）
+  restoreGridCols();
+  // 首帧预判：若已缓存「不可写」结论（UA 一致），同步套用只读 UI。
+  // 不支持写入的浏览器探测结论稳定，刷新首帧即显示提示条与「仅本地保存」，不再先消失再出现。
+  if (BM) {
+    const _probe = readProbeCache();
+    if (_probe && _probe.ua === navigator.userAgent && _probe.ok === false) {
+      bookmarkWriteSupported = false;
+      applyReadOnlyUI();
+    }
+  }
+  try { localStorage.removeItem(LEGACY_STORAGE_KEY); } catch (e) { /* 忽略存储不可用 */ }
+  let restored = false;
+  // 只在最开头读一次用户上次的目录；后续 selectFolder 会改写存储，缓存帧/最终帧共用同一个初始值
+  const bootSavedFolder = readSavedCurrentFolder();
+
+  if (BM) {
+    // ① 用上次读取结果先渲染一帧，避免新标签页白屏等待书签树
+    const cache = readCache();
+    if (cache) {
+      data.folders = cache.folders;
+      data.bookmarks = cache.bookmarks;
+      data.rootOrder = Array.isArray(cache.rootOrder) ? cache.rootOrder.slice() : [];
+      normalizeOrder();
+      // 恢复根目录元数据，使缓存帧与真实帧用同一个「收藏夹栏」id，避免先根目录后收藏夹栏
+      if (Array.isArray(cache.browserRoots) && cache.browserRoots.length && !browserRoots.length) {
+        // 缓存里的 folderType 可能是旧代码在部分内核下算错的 custom，恢复时用新逻辑重新归一化
+        browserRoots = cache.browserRoots.map(r => ({ ...r, folderType: rootTypeOf(r) }));
+      }
+      browserSnapshot = snapshotNow();
+      updateSidebarTitle(); // 缓存帧先用缓存里的真实标题显示，避免首帧写死统一名
+      renderTree();
+      // 初始化打开不写记忆：避免把默认目录当成"用户选择"持久化，污染下次刷新
+      selectFolder(initialOpenFolderId(bootSavedFolder), false);
+      expandInitialTree(currentFolderId);
+    }
+
+    // ② 再读浏览器真实数据覆盖（保证与实际书签一致）
+    try {
+      await reloadFromBrowser();
+    } catch (err) {
+      console.warn("[bookmarks] 读取浏览器收藏夹失败", err);
+      setSaveState("读取浏览器收藏夹失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    }
+
+    // ③ 探测写入能力：部分浏览器读正常但写接口不可用，结论按 UA 缓存，避免每次新建标签页都试
+    const cachedProbe = readProbeCache();
+    const writable = (cachedProbe && cachedProbe.ua === navigator.userAgent)
+      ? cachedProbe.ok
+      : await probeBookmarkWrite();
+    if (!writable) {
+      const local = readLocalEdit();
+      if (local) {
+        data.folders = local.folders;
+        data.bookmarks = local.bookmarks;
+        data.rootOrder = Array.isArray(local.rootOrder) ? local.rootOrder.slice() : [];
+        normalizeOrder();
+        browserSnapshot = snapshotNow(); // 让本地副本作为同步基线，避免下次写入误判
+        showCompatBanner("当前浏览器暂不支持扩展写入收藏夹。已载入本地整理副本（"
+          + fmtTime(new Date(local.savedAt)) + " 保存），改动只留在本页，请用「导出」备份。");
+        setSaveState("仅本地保存 · 已载入本地整理副本", "warn");
+      } else {
+        enterLocalEditMode();
+      }
+    } else {
+      clearLocalEdit();
+      hideCompatBanner();
+    }
+  } else {
+    // 直接双击 HTML：回退到本地存储
+    restored = loadState();
+  }
+
+  renderTree();
+  setupGridControls();
+  // 浏览器会话内首次打开页面存一条全量备份；刷新页面不重复存（会话标记仍在），
+  // 直到关闭浏览器/标签页后标记清除，下次打开才再存一条。
+  try {
+    if (!sessionStorage.getItem(BACKUP_SESSION_KEY)) {
+      recordBackup("打开页面 · 全量备份", "base");
+      sessionStorage.setItem(BACKUP_SESSION_KEY, "1");
+    }
+  } catch (e) { recordBackup("打开页面 · 全量备份", "base"); } // sessionStorage 不可用时退化为每次都存
+
+  // 打开上次所在目录（缺失时退回「收藏夹栏」），只展开其所在顶级根，其他顶级根保持折叠
+  // persist=false：初始化打开不写记忆，避免自动选中的目录被持久化后，下次刷新再也回不到真正的默认
+  selectFolder(initialOpenFolderId(bootSavedFolder), false);
+  expandInitialTree(currentFolderId);
+
+  // 渲染完成后才显示收藏卡片区；搜索/标题/列数等固定功能区始终可见，刷新时不会白一片
+  document.querySelectorAll(".content-booting").forEach(el => el.classList.remove("content-booting"));
+
+  if (!BM && !restored) save();
+}
+init();

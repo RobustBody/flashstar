@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FlashStar·闪电星 — 浏览器收藏夹整理工具</title>
+<meta name="description" content="FlashStar·闪电星：拖拽排序、单击快速编辑、即时搜索、一键导出备份，轻松整理浏览器收藏夹。不联网、不上传任何数据。">
+<link rel="icon" href="assets/icon128.png">
+<style>
+  :root {
+    --bg: #f7f8fc;
+    --card: #ffffff;
+    --ink: #1f2430;
+    --muted: #5c6474;
+    --line: #e6e8f0;
+    --brand: #4f46e5;
+    --brand2: #7c3aed;
+    --soft: #eef0ff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    color: var(--ink);
+    background: var(--bg);
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration: none; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+  header {
+    position: sticky; top: 0; z-index: 10;
+    background: rgba(247,248,252,.86);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+  .nav { display: flex; align-items: center; gap: 12px; height: 68px; }
+  .nav img { width: 34px; height: 34px; border-radius: 8px; }
+  .nav .name { font-weight: 700; font-size: 17px; }
+  .nav .spacer { flex: 1; }
+  .nav a.link { color: var(--muted); font-size: 14px; padding: 8px 12px; border-radius: 8px; }
+  .nav a.link:hover { color: var(--brand); background: var(--soft); }
+
+  .hero { text-align: center; padding: 76px 0 56px; }
+  .hero .logo { width: 92px; height: 92px; border-radius: 20px; box-shadow: 0 12px 30px rgba(79,70,229,.18); }
+  .hero h1 { font-size: 42px; margin: 22px 0 8px; letter-spacing: -1px; }
+  .hero h1 span { color: var(--brand); }
+  .hero .tag { font-size: 19px; color: var(--muted); font-weight: 500; }
+  .hero .desc { max-width: 620px; margin: 18px auto 0; color: var(--muted); font-size: 15px; }
+  .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin-top: 30px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 12px 24px; border-radius: 12px; font-size: 15px; font-weight: 600;
+    transition: transform .15s, box-shadow .15s;
+  }
+  .btn:hover { transform: translateY(-2px); }
+  .btn.primary { color: #fff; background: linear-gradient(135deg, var(--brand), var(--brand2)); box-shadow: 0 8px 20px rgba(79,70,229,.25); }
+  .btn.ghost { color: var(--brand); background: var(--card); border: 1px solid var(--line); }
+  /* 商店按钮单独开关：若只有一家上架，取消下一行注释并把 store-360 换成未上架那家的 class
+     （store-edge / store-360）。不要用 hidden 属性——.btn 的 display:inline-flex 会盖掉它。 */
+  /* .store-360 { display: none !important; } */
+  .note { font-size: 13px; color: var(--muted); margin-top: 18px; }
+
+  section { padding: 44px 0; }
+  .sec-title { text-align: center; font-size: 28px; margin-bottom: 8px; }
+  .sec-sub { text-align: center; color: var(--muted); margin-bottom: 34px; }
+
+  .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .feature {
+    background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+    padding: 26px 22px;
+  }
+  .feature-wide { grid-column: 1 / -1; border-color: #d9dcf5; background: #fafaff; }
+  .feature .ic {
+    width: 42px; height: 42px; border-radius: 11px; background: var(--soft); color: var(--brand);
+    display: flex; align-items: center; justify-content: center; font-size: 20px; font-weight: 700; margin-bottom: 14px;
+  }
+  .feature h3 { font-size: 16px; margin-bottom: 6px; }
+  .feature p { font-size: 14px; color: var(--muted); }
+
+  .shots { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+  .shots figure {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+  }
+  .shots img { width: 100%; display: block; }
+  .shots figcaption { padding: 12px 16px; font-size: 14px; color: var(--muted); }
+
+  .privacy {
+    background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+    padding: 32px; text-align: center;
+  }
+  .privacy h3 { font-size: 20px; margin-bottom: 10px; }
+  .privacy p { color: var(--muted); max-width: 680px; margin: 0 auto 16px; font-size: 15px; }
+  .privacy a { color: var(--brand); font-weight: 600; }
+
+  footer { border-top: 1px solid var(--line); padding: 28px 0 40px; text-align: center; color: var(--muted); font-size: 13px; }
+  footer a { color: var(--brand); }
+
+  @media (max-width: 760px) {
+    .hero h1 { font-size: 32px; }
+    .features { grid-template-columns: 1fr; }
+    .shots { grid-template-columns: 1fr; }
+    .nav a.link { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap nav">
+    <img src="assets/icon128.png" alt="FlashStar 图标">
+    <span class="name">FlashStar·闪电星</span>
+    <span class="spacer"></span>
+    <a class="link" href="#features">功能</a>
+    <a class="link" href="#shots">截图</a>
+    <a class="link pending-release" href="https://github.com/RobustBody/flashstar">GitHub</a>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="hero">
+    <img class="logo" src="assets/logo300.png" alt="FlashStar 徽标">
+    <h1>FlashStar <span>· 闪电星</span></h1>
+    <p class="tag">轻松整理浏览器收藏夹</p>
+    <p class="desc">拖拽排序、单击快速编辑、即时搜索、一键导出备份。打开扩展即可直接整理浏览器里现有的收藏夹，无需先导入，也不改动你的收藏数据。不联网、不上传、不含统计与广告。</p>
+    <div class="cta pending-release">
+      <a class="btn primary" href="#install">获取扩展</a>
+      <a class="btn ghost" href="https://github.com/RobustBody/flashstar">查看源码</a>
+    </div>
+    <p class="note pending-release">可从应用商店安装 FlashStar，页面下方有直达链接。</p>
+  </div>
+
+  <section id="features">
+    <h2 class="sec-title">核心功能</h2>
+    <p class="sec-sub">把杂乱的收藏夹，整理成你想要的样子</p>
+    <div class="features">
+      <div class="feature"><div class="ic">↔</div><h3>拖拽整理排序</h3><p>卡片网格里直接拖动调整顺序，文件夹与收藏可交叉排序；拖到左侧目录树一步归类。</p></div>
+      <div class="feature"><div class="ic">✎</div><h3>单击直接编辑</h3><p>点一下名称或网址就地改成输入框，Enter 保存、Esc 取消，无需打开弹窗或设置页。</p></div>
+      <div class="feature"><div class="ic">⌕</div><h3>即时搜索</h3><p>按名称或网址输入即筛，根目录可递归搜索全部收藏，每条结果标注所在目录路径。</p></div>
+      <div class="feature"><div class="ic">⇩</div><h3>导入导出</h3><p>导出标准书签 HTML 备份；增量导入只追加、同名合并、相同网址去重，从不删除已有收藏。</p></div>
+      <div class="feature"><div class="ic">↺</div><h3>备份与回退</h3><p>本机自动保存全量与增量快照，误操作一键回退；数据只存本机 IndexedDB，不联网上传。</p></div>
+      <div class="feature"><div class="ic">☰</div><h3>批量操作</h3><p>多选批量移动或删除、全选、右键快速新建，网格列数可在 1–20 之间自定义。</p></div>
+      <div class="feature feature-wide"><div class="ic">↻</div><h3>整理结果即时写回浏览器收藏夹</h3><p>在支持书签写入的浏览器上，新建、重命名、移动、排序、删除等改动会即时写回浏览器收藏夹，刷新或重开后依然保持。若当前浏览器不支持扩展写入书签，页面会自动切换为本机整理模式，所有整理功能照常可用，改动先保存在本页，点「导出备份」生成标准书签 HTML 再导入浏览器即可让结果永久生效。整个过程只在本机进行，不涉及联网同步。</p></div>
+    </div>
+  </section>
+
+  <section id="shots">
+    <h2 class="sec-title">界面预览</h2>
+    <p class="sec-sub">真实扩展界面截图</p>
+    <div class="shots">
+      <figure><img src="assets/screenshot-1.png" alt="拖拽到左侧文件夹"><figcaption>把收藏拖到目录树文件夹，一步归类</figcaption></figure>
+      <figure><img src="assets/screenshot-2.png" alt="右侧拖拽排序"><figcaption>卡片网格里自由拖拽调整顺序</figcaption></figure>
+      <figure><img src="assets/screenshot-3.png" alt="即时搜索"><figcaption>输入即筛，结果标注所在目录</figcaption></figure>
+      <figure><img src="assets/screenshot-4.png" alt="多选批量操作"><figcaption>多选后批量移动或删除</figcaption></figure>
+      <figure><img src="assets/screenshot-5.png" alt="右键快速新建"><figcaption>右键快速新建文件夹与收藏</figcaption></figure>
+      <figure><img src="assets/screenshot-6.png" alt="单击直接编辑"><figcaption>单击就地编辑收藏名称与网址</figcaption></figure>
+    </div>
+  </section>
+
+  <section id="privacy">
+    <div class="privacy">
+      <h3>隐私优先</h3>
+      <p>FlashStar 不收集、不上传、不共享任何用户数据。申请的权限仅 <code>bookmarks</code>（读写收藏夹）与 <code>favicon</code>（显示本地缓存的站点图标），不访问外部网络，没有账号与第三方 SDK。所有整理结果与偏好都保存在本机。</p>
+      <a href="https://robustbody.github.io/flashstar-privacy/">阅读完整隐私政策 →</a>
+    </div>
+  </section>
+
+  <section id="feedback">
+    <div class="privacy">
+      <h3>反馈与支持</h3>
+      <p>遇到问题或有功能建议，欢迎通过 Issues 反馈，我们会尽快处理。提交前可先搜索是否已有相同问题。</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/RobustBody/flashstar/issues/new/choose">报告问题</a>
+        <a class="btn ghost" href="https://github.com/RobustBody/flashstar/issues">查看已有问题</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" class="pending-release">
+    <div class="privacy">
+      <h3>获取 FlashStar</h3>
+      <p>FlashStar 已在应用市场上架，点击对应按钮前往商店安装。也可从 GitHub Releases 下载后以开发者模式加载。</p>
+      <div class="cta">
+        <a class="btn primary store-edge" href="https://microsoftedge.microsoft.com/addons/detail/FlashStar%C2%B7%E9%97%AA%E7%94%B5%E6%98%9F-%E6%B5%8F%E8%A7%88%E5%99%A8%E6%94%B6%E8%97%8F%E5%A4%B9%E6%95%B4%E7%90%86%E5%B7%A5%E5%85%B7/jgpgifglihobmahancjbcaninjnhkapo">Edge 加载项商店</a>
+        <a class="btn primary store-360" href="https://ext.se.360.cn/#/extension-detail?id=fnecidhglhpiigckakojofbjmopjppnn">360 应用市场</a>
+        <a class="btn ghost" href="https://github.com/RobustBody/flashstar">前往 GitHub</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    Copyright (c) 2026 RobustBody ·
+    <span class="pending-release"><a href="https://github.com/RobustBody/flashstar">GitHub</a> · <a href="https://github.com/RobustBody/flashstar/blob/main/LICENSE">GPL-3.0</a> · </span>
+    <a href="https://robustbody.github.io/flashstar-privacy/">隐私政策</a>
+  </div>
+</footer>
+</body>
+</html>

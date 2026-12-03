@@ -1,0 +1,735 @@
+/* ============================================================
+ * FlashStar·闪电星 - 浏览器收藏夹整理工具
+ * Copyright (c) 2026 RobustBody
+ * Project: https://github.com/RobustBody
+ * ============================================================ */
+
+/* ============================================================
+   DOM 结构说明（供查看后再迭代）
+   ------------------------------------------------------------
+   body
+   └─ .app
+      ├─ header.app-header        （顶部标题栏）
+      ├─ main.app-main
+      │  ├─ aside.sidebar         （左侧菜单树）
+      │  │  └─ ul.tree            （一级 → 二级 → 三级）
+      │  └─ section.content       （右侧收藏链接列表）
+      │     ├─ .content-head      （当前文件夹路径/名称）
+      │     ├─ ul.bookmark-list   （收藏链接条目）
+      │     └─ .empty-tip         （空文件夹提示）
+      └─ footer.app-footer        （底部操作提示）
+   ============================================================ */
+
+/* ---------- 基础 ---------- */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --border: #e2e6ec;
+  --text: #2b3340;
+  --muted: #8a93a3;
+  --primary: #4f7cff;
+  --primary-light: #eef2ff;
+  --hover: #f0f3f8;
+  --danger: #e5484d;
+  --shadow: 0 2px 8px rgba(30, 40, 60, 0.06);
+}
+html, body { height: 100%; }
+body {
+  font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+}
+
+/* ---------- 整体布局 ---------- */
+.app { display: flex; flex-direction: column; height: 100vh; }
+.app-header {
+  height: 56px; flex: 0 0 56px;
+  display: flex; align-items: center; gap: 12px;
+  padding: 0 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 16px; font-weight: 600;
+}
+.app-header .badge {
+  font-size: 12px; font-weight: 400;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 2px 10px;
+}
+/* 本地保存状态（顶部：已保存 HH:MM:SS / 保存失败原因） */
+.app-header .save-state {
+  font-size: 12px; font-weight: 400;
+  color: var(--muted);
+  margin-left: 4px;
+  max-width: 360px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.app-header .save-state.ok::before { content: "●"; color: #18a058; margin-right: 5px; font-size: 10px; vertical-align: 2px; }
+.app-header .save-state.error { color: var(--danger); }
+.app-header .save-state.error::before { content: "●"; color: var(--danger); margin-right: 5px; font-size: 10px; vertical-align: 2px; }
+.app-main { flex: 1; display: flex; min-height: 0; position: relative; }
+
+/* ---------- 左侧菜单树 ---------- */
+.sidebar {
+  width: 300px; flex: 0 0 300px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  padding: 12px 10px;
+  z-index: 5;
+  transition: transform 0.22s ease, margin-left 0.22s ease;
+}
+/* 侧边栏标题行：标题 + 右上角图钉固定按钮 */
+.sidebar-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.pin-btn {
+  flex: 0 0 auto;
+  width: 26px; height: 26px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 6px;
+  font-size: 14px;
+  cursor: pointer;
+  color: var(--muted);
+  transition: all 0.15s;
+}
+.pin-btn:hover { border-color: var(--primary); color: var(--primary); }
+.pin-btn.pinned { color: var(--primary); background: var(--primary-light); border-color: var(--primary); }
+/* 自动隐藏模式：侧边栏滑出视野，不占布局空间 */
+.app-main.sidebar-collapsed .sidebar {
+  position: absolute; left: 0; top: 0; bottom: 0;
+  transform: translateX(-100%);
+  box-shadow: 2px 0 12px rgba(30, 40, 60, 0.12);
+}
+.app-main.sidebar-collapsed .sidebar.peek { transform: translateX(0); }
+/* 左边缘悬停热区：仅在自动隐藏模式生效，鼠标移至此显示侧边栏 */
+.sidebar-edge {
+  display: none;
+  position: absolute; left: 0; top: 0; bottom: 0;
+  width: 8px; z-index: 6;
+}
+.app-main.sidebar-collapsed .sidebar-edge { display: block; }
+.sidebar-title {
+  flex: 1; min-width: 0;
+  font-size: 13px; color: var(--muted);
+  padding: 4px 4px 6px 10px;
+  letter-spacing: 0.5px;
+}
+/* 左侧树快捷操作：全部展开 / 全部折叠 */
+.sidebar-tools {
+  display: flex; gap: 6px;
+  padding: 0 10px 10px;
+}
+.tree-tool-btn {
+  flex: 1;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.tree-tool-btn:hover { border-color: var(--primary); color: var(--primary); }
+.tree { list-style: none; user-select: none; }
+/* 树节点行 */
+.tree-node { margin: 1px 0; }
+.tree-row {
+  display: flex; align-items: center; gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: default; /* 整行默认箭头；只有文件夹名称可抓取 */
+  color: var(--text);
+  transition: background 0.15s;
+}
+.tree-row:hover { background: var(--hover); }
+.tree-row.active { background: var(--primary-light); color: var(--primary); font-weight: 600; }
+/* 拖拽悬停高亮（左侧文件夹） */
+.tree-row.drop-target {
+  background: #dbe4ff;
+  outline: 2px dashed var(--primary);
+  outline-offset: -2px;
+}
+/* 拖拽排序：上/下边缘插入位置指示线 */
+.tree-row.drop-before { box-shadow: inset 0 2px 0 var(--primary); }
+.tree-row.drop-after { box-shadow: inset 0 -2px 0 var(--primary); }
+/* 展开箭头 */
+.arrow {
+  width: 16px; height: 16px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; color: var(--muted);
+  transition: transform 0.2s;
+}
+.tree-node.expanded > .tree-row .arrow { transform: rotate(90deg); }
+.tree-node:not(.expanded) > .tree-children { display: none; }
+/* 缩进层级：1级 8px / 2级 24px / 3级 40px */
+.tree-children { list-style: none; }
+.tree-children .tree-row { padding-left: 24px; }
+.tree-children .tree-children .tree-row { padding-left: 40px; }
+/* 文件夹图标 */
+.icon-folder { font-size: 14px; margin-right: 4px; }
+.node-count {
+  margin-left: auto;
+  font-size: 12px; color: var(--muted);
+  background: var(--bg);
+  border-radius: 10px; padding: 0 8px;
+}
+/* 可放置目标标记 */
+.droppable { position: relative; }
+
+/* ---------- 右侧内容区 ---------- */
+.content { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+/* 初始化完成前只隐藏收藏卡片区，搜索/标题/列数等固定功能区始终可见，避免刷新白一片 */
+.content-booting { visibility: hidden; }
+.content-head {
+  padding: 16px 24px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.content-head h2 { font-size: 16px; font-weight: 600; }
+.content-head .path-crumb { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+/* ---- 网格配置工具栏（预设 + 自定义行列数） ---- */
+.grid-toolbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+  margin-top: 12px; padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+.grid-toolbar .tool-label { font-size: 12px; color: var(--muted); }
+.grid-preset { display: flex; gap: 6px; }
+.preset-btn {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.preset-btn:hover { border-color: var(--primary); color: var(--primary); }
+.preset-btn.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+.grid-custom { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.grid-custom input {
+  width: 52px;
+  font: inherit; font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  outline: none;
+}
+.grid-custom input:focus { border-color: var(--primary); }
+.grid-status { margin-left: auto; font-size: 12px; color: var(--muted); }
+
+/* 收藏卡片网格：列数由 JS 通过 --grid-cols 动态控制 */
+.bookmark-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 24px;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(var(--grid-cols, 4), 1fr);
+  gap: 12px;
+  align-content: start;
+  container-type: inline-size; /* 容器查询：URL/名称字号按卡片宽度自适应 */
+}
+.empty-tip {
+  flex: 1; display: none;
+  align-items: center; justify-content: center;
+  color: var(--muted); font-size: 13px;
+}
+
+/* ---------- 收藏链接条目（横向长方形卡片） ---------- */
+.bookmark-item {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  cursor: grab;
+  min-width: 0;
+  box-shadow: var(--shadow);
+  transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
+}
+.bookmark-item:hover { border-color: var(--primary); box-shadow: 0 4px 14px rgba(79, 124, 255, 0.12); }
+.bookmark-item.dragging { opacity: 0.45; cursor: grabbing; }
+/* 行内编辑中：禁用拖拽手势，避免在输入框里划选文字时被当成拖动 */
+.bookmark-item.editing { cursor: default; border-color: var(--primary); }
+/* 名称与链接区域：左侧 ico 图标（占两行高）+ 右侧名称/URL 列 */
+.bm-text { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+/* 右侧信息列：名称在上、URL 在下，左对齐 */
+.bm-info {
+  flex: 1; min-width: 0;
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 2px;
+}
+.bm-icon {
+  width: 32px; height: 32px; flex: 0 0 32px;
+  border-radius: 5px; object-fit: contain;
+}
+.bm-icon-fallback {
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 24px; line-height: 1; color: var(--muted);
+}
+.bm-name {
+  display: block; font-weight: 600;
+  font-size: clamp(12px, 1.6cqw, 18px);  /* 名称随卡片宽度自适应：宽则大、窄则小 */
+  /* 宽度只包住文字：名称后面的空白交还卡片，鼠标移过去即可拖动 */
+  width: fit-content; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bm-url {
+  display: block; color: var(--muted);
+  font-size: clamp(9px, 1.3cqw, 15px);    /* URL 随卡片宽度自适应，不换行溢出省略 */
+  width: fit-content; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 点击可编辑的提示样式 */
+.bm-name.editable, .bm-url.editable {
+  cursor: text;
+  border-radius: 4px;
+  padding: 0 2px;
+}
+.bm-name.editable:hover, .bm-url.editable:hover { background: var(--primary-light); }
+/* 只有名称/URL 是文本光标；卡片其他区域（含图标、空白）保持抓取手势 */
+.bookmark-item:not(.editing),
+.bookmark-item:not(.editing) .bm-text,
+.bookmark-item:not(.editing) .bm-info,
+.bookmark-item:not(.editing) .bm-icon { cursor: grab; }
+.bookmark-item .bm-name.editable,
+.bookmark-item .bm-url.editable,
+.bookmark-item .inline-input { cursor: text; }
+/* 搜索结果中显示所在目录路径 */
+.bm-path {
+  display: block; margin-top: 2px;
+  color: var(--primary); font-size: 11px;
+  width: fit-content; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 行内编辑框 */
+.inline-input {
+  width: 100%;
+  font: inherit;
+  border: 1px solid var(--primary);
+  border-radius: 4px;
+  padding: 2px 6px;
+  outline: none;
+  background: #fff;
+}
+/* 收藏卡片里的编辑框：宽度随输入文字长短自动伸缩（由 JS 同步 size 属性） */
+.bookmark-item .inline-input {
+  width: auto; max-width: 100%;
+  min-width: 60px;
+}
+.bm-actions { display: flex; gap: 4px; opacity: 0; transition: opacity 0.15s; }
+.bookmark-item:hover .bm-actions { opacity: 1; }
+.btn-mini {
+  border: 1px solid transparent; background: transparent;
+  color: var(--muted); cursor: pointer;
+  font-size: 12px; font-weight: 400;
+  border-radius: 5px; padding: 3px 8px;
+}
+.btn-mini:hover { color: var(--primary); background: var(--hover); }
+.btn-mini.del:hover { color: var(--danger); }
+/* 移动到：蓝色实底按钮 */
+.btn-mini.primary {
+  color: #fff; background: var(--primary);
+  border: 1px solid var(--primary);
+}
+.btn-mini.primary:hover { color: #fff; background: #3d6bef; }
+/* 全选/取消全选：蓝字白底，与「删除选中」同款 */
+.btn-mini.info {
+  color: var(--primary);
+  border: 1px solid var(--primary);
+  background: #fff;
+}
+.btn-mini.info:hover { background: var(--primary-light); }
+/* 拖拽反馈：文件夹也可拖动，放置目标高亮 */
+/* 光标规则：三角/图标可点击展开折叠；数字角标、行空白是箭头；只有名称是抓取手掌 */
+.tree-row .arrow, .tree-row .icon-folder { cursor: pointer; }
+.tree-row .node-count { cursor: default; }
+.tree-row .node-name { cursor: grab; }
+.tree-row.dragging, .bookmark-item.dragging { opacity: 0.45; }
+.tree-row.dragging .node-name { cursor: grabbing; }
+.bookmark-item.dragging { cursor: grabbing; }
+.folder-card.drop-target {
+  outline: 2px dashed var(--primary);
+  outline-offset: -2px;
+  background: #dbe4ff;
+}
+/* 右侧卡片混排排序：上/下边缘插入指示线 */
+.bookmark-item.drop-before { box-shadow: inset 0 3px 0 var(--primary); }
+.bookmark-item.drop-after { box-shadow: inset 0 -3px 0 var(--primary); }
+.bookmark-list.drop-target { outline: 2px dashed var(--primary); outline-offset: -4px; }
+#treeRoot.drop-target { outline: 2px dashed var(--primary); outline-offset: -4px; border-radius: 6px; }
+
+/* ---------- 底部 ---------- */
+.app-footer {
+  height: 40px; flex: 0 0 40px;
+  display: flex; align-items: center; justify-content: center;
+  gap: 20px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  font-size: 12px; color: var(--muted);
+}
+.key-hint { border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; }
+
+/* ---------- 删除确认弹窗（与整体风格一致） ---------- */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  display: none; align-items: center; justify-content: center;
+  background: rgba(30, 40, 60, 0.4);
+}
+.modal-overlay.show { display: flex; }
+.confirm-modal {
+  width: 360px; max-width: 90vw;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 8px 30px rgba(30, 40, 60, 0.18);
+  padding: 20px;
+}
+.confirm-modal .modal-title {
+  font-size: 15px; font-weight: 600; color: var(--text);
+  margin-bottom: 10px;
+}
+.confirm-modal .modal-body {
+  font-size: 13px; color: var(--muted); line-height: 1.6;
+  margin-bottom: 18px;
+  word-break: break-all;
+}
+.confirm-modal .modal-body b { color: var(--text); font-weight: 600; }
+.confirm-modal .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.modal-btn {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 6px 16px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.modal-btn:hover { border-color: var(--primary); color: var(--primary); }
+.modal-btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+.modal-btn.danger:hover { opacity: 0.88; }
+.modal-btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.modal-btn.primary:hover { opacity: 0.88; color: #fff; }
+
+/* ---------- 设置弹窗：复选框项 ---------- */
+.setting-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+  margin-bottom: 10px;
+  transition: border-color 0.15s;
+}
+.setting-item:hover { border-color: var(--primary); }
+.setting-item input[type="checkbox"] {
+  width: 16px; height: 16px;
+  flex-shrink: 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
+.setting-item .setting-text {
+  font-size: 13px; color: var(--text);
+  line-height: 1.5;
+}
+.setting-item .setting-text-wrap {
+  display: flex; flex-direction: column; gap: 3px;
+  min-width: 0;
+}
+.setting-item .setting-sub {
+  font-size: 12px; color: var(--muted);
+  line-height: 1.5;
+}
+
+/* ---------- 顶部工具栏操作按钮（导入/导出/添加收藏） ---------- */
+.app-header .header-actions {
+  margin-left: auto;              /* 靠右对齐 */
+  display: flex; align-items: center; gap: 8px;
+}
+.header-btn {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.header-btn:hover { border-color: var(--primary); color: var(--primary); }
+.header-btn.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.header-btn.primary:hover { opacity: 0.88; color: #fff; }
+
+/* ---------- 添加收藏弹窗（表单） ---------- */
+.modal-field {
+  display: block;
+  font-size: 12px; color: var(--muted);
+  margin-bottom: 12px;
+}
+.modal-input {
+  display: block; width: 100%;
+  margin-top: 4px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--panel);
+  outline: none;
+  transition: border-color 0.15s;
+}
+.modal-input:focus { border-color: var(--primary); }
+.modal-tip {
+  font-size: 12px; color: var(--muted);
+  margin-top: -4px; margin-bottom: 14px;
+}
+.modal-tip b { color: var(--text); font-weight: 600; }
+
+/* ---------- 新增：根目录行 / 文件夹卡片 / 右键菜单 / 危险按钮 ---------- */
+.root-row { border-bottom: 1px dashed var(--border); border-radius: 6px 6px 0 0; margin-bottom: 4px; }
+.root-row .icon-folder { font-size: 15px; }
+.tree .inline-input { user-select: text; cursor: text; }
+
+.folder-card {
+  background: linear-gradient(135deg, #fff 0%, var(--primary-light) 100%);
+  cursor: pointer;
+}
+.folder-card .folder-emoji { font-size: 22px; line-height: 1; flex: 0 0 auto; }
+.folder-card .folder-meta {
+  display: block; color: var(--muted);
+  font-size: clamp(10px, 1.3cqw, 14px);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.folder-open {
+  color: var(--primary); font-size: 12px;
+  flex: 0 0 auto; opacity: 0; transition: opacity 0.15s;
+}
+.folder-card:hover .folder-open { opacity: 1; }
+
+.context-menu {
+  position: fixed; z-index: 1200; display: none;
+  min-width: 150px; padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(30, 40, 60, 0.16);
+}
+.context-menu.show { display: block; }
+.context-menu button {
+  display: block; width: 100%; text-align: left;
+  border: none; background: transparent; color: var(--text);
+  font-family: inherit; font-size: 13px;
+  padding: 8px 10px; border-radius: 5px; cursor: pointer;
+}
+.context-menu button:hover { background: var(--hover); }
+.context-menu button.danger:hover { color: var(--danger); background: #fef0f0; }
+
+.header-btn.danger:hover { border-color: var(--danger); color: var(--danger); }
+
+/* ---------- 当前目录标题行：批量操作 / 多选 / 全选 ---------- */
+.head-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.head-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+/* 当前目录标题行中间：搜索框 */
+.head-search {
+  flex: 1 1 auto; min-width: 160px; max-width: 480px;
+  margin: 0 auto;
+  display: flex; align-items: center; gap: 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 10px;
+  background: var(--panel);
+  transition: border-color 0.15s;
+}
+.head-search:focus-within { border-color: var(--primary); }
+/* 图标用内联 SVG，不依赖各浏览器的 emoji 字体（部分内核会缺失） */
+.head-search .search-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px; height: 15px;
+  color: var(--muted);
+}
+.head-search .search-icon svg,
+.search-clear svg { display: block; width: 100%; height: 100%; }
+.head-search input {
+  flex: 1; min-width: 0;
+  border: none; outline: none;
+  font: inherit; font-size: 13px;
+  color: var(--text); background: transparent;
+}
+.head-search input::placeholder { color: var(--muted); }
+.search-clear {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px; height: 15px;
+  border: none; background: transparent;
+  color: var(--muted); cursor: pointer;
+  padding: 0; border-radius: 4px;
+}
+/* display:inline-flex 会覆盖浏览器默认的 [hidden]{display:none}，需显式声明 */
+.search-clear[hidden] { display: none; }
+.search-clear:hover { color: var(--danger); }
+.multi-toggle {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 12px; color: var(--muted);
+  cursor: pointer; user-select: none;
+  white-space: nowrap;
+}
+#multiToggle { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
+.multi-label { font-weight: 700; color: #000; }
+.btn-mini.danger {
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  background: #fff;
+}
+.btn-mini.danger:hover { background: #fef0f0; }
+
+/* ---------- 多选卡片 ---------- */
+.item-check {
+  flex: 0 0 auto; width: 18px; height: 18px;
+  accent-color: var(--primary); cursor: pointer;
+}
+.bookmark-item.selected { border-color: var(--primary); background: var(--primary-light); }
+
+/* ---------- 导出 / 批量移动弹窗中的下拉框 ---------- */
+select.modal-input { appearance: auto; cursor: pointer; }
+
+/* ---------- 批量移动弹窗：可折叠的文件夹目录树 ---------- */
+.move-tree {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  max-height: 260px; overflow-y: auto;
+  padding: 4px; background: var(--panel);
+}
+.move-tree-node.collapsed > .move-tree-children { display: none; }
+/* 层级缩进 + 参考线，父子关系一目了然 */
+.move-tree-children {
+  list-style: none; margin: 2px 0 2px 10px;
+  padding: 0 0 0 16px;
+  border-left: 1px dashed var(--border);
+}
+.move-tree-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 8px; border-radius: 5px;
+  font-size: 12px; cursor: pointer; user-select: none;
+}
+.move-tree-row:hover { background: var(--hover); }
+.move-tree-row.selected { background: var(--primary-light); color: var(--primary); }
+.move-tree-row.disabled { color: var(--muted); opacity: 0.6; cursor: not-allowed; }
+.move-tree-row.disabled:hover { background: transparent; }
+.move-tree-row .arrow {
+  width: 14px; height: 14px; flex: 0 0 14px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 9px; color: var(--muted);
+  transition: transform 0.2s;
+}
+.move-tree-node.expanded > .move-tree-row .arrow { transform: rotate(90deg); }
+.move-tree-row .arrow-leaf { visibility: hidden; }
+
+/* ---------- 内联 SVG 图标：替代 Emoji，兼容缺彩色 Emoji 字体的内核 ---------- */
+.app-title { display: inline-flex; align-items: center; gap: 6px; }
+.app-title-text { display: flex; flex-direction: column; line-height: 1.15; }
+.app-title-main { font-size: 16px; font-weight: 700; color: var(--text); }
+.app-title-sub { font-size: 11px; color: var(--muted); }
+.app-logo, .icon-folder, .folder-emoji, .bm-icon-fallback, .pin-btn, .tree-ico {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+}
+.app-logo svg, .app-logo img { width: 28px; height: 28px; display: block; }
+.icon-folder, .tree-ico { width: 15px; height: 15px; }
+.icon-folder svg, .tree-ico svg { width: 100%; height: 100%; display: block; }
+.root-row .icon-folder { width: 16px; height: 16px; }
+.folder-card .folder-emoji { width: 22px; height: 22px; font-size: 0; }
+.folder-emoji svg { width: 100%; height: 100%; display: block; }
+.bm-icon-fallback svg { width: 24px; height: 24px; display: block; }
+.pin-btn { padding: 0; }
+.pin-btn svg { width: 15px; height: 15px; display: block; }
+
+/* ---------- 保存状态：警告色（本地整理模式） ---------- */
+.app-header .save-state.warn { color: #b7791f; }
+.app-header .save-state.warn::before { content: "●"; color: #e6a23c; margin-right: 5px; font-size: 10px; vertical-align: 2px; }
+
+/* ---------- 兼容提示条：浏览器不支持写回书签 ---------- */
+.compat-banner {
+  flex: 0 0 auto;
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 16px;
+  background: #fff8e6;
+  border-bottom: 1px solid #f0d9a8;
+  color: #8a5a00;
+  font-size: 13px; line-height: 1.5;
+}
+.compat-banner[hidden] { display: none; }
+.compat-banner .compat-icon {
+  flex: 0 0 18px; width: 18px; height: 18px; border-radius: 50%;
+  background: #e6a23c; color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 12px;
+}
+.compat-banner .compat-text { flex: 1; }
+.compat-banner .compat-action {
+  flex: 0 0 auto;
+  border: 1px solid #e6a23c; background: #fff; color: #8a5a00;
+  border-radius: 5px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+}
+.compat-banner .compat-action:hover { background: #fdf3e0; }
+.compat-banner .compat-close {
+  flex: 0 0 auto;
+  border: none; background: transparent; color: #b7791f;
+  font-size: 13px; cursor: pointer; padding: 2px 4px;
+}
+.compat-banner .compat-close:hover { color: #8a5a00; }
+
+
+
+/* ===== v4.10 备份/回退面板 ===== */
+.backup-modal { width: 620px; max-width: 94vw; max-height: 82vh; display: flex; flex-direction: column; }
+.backup-modal .modal-body { flex: 1; overflow: auto; }
+.backup-notice {
+  font-size: 12px; line-height: 1.7; color: var(--text);
+  background: var(--primary-light); border: 1px solid var(--primary);
+  border-radius: 8px; padding: 10px 12px; margin: 0 0 12px;
+}
+.backup-notice b { color: var(--primary); }
+.backup-actions { display: flex; justify-content: flex-end; gap: 8px; margin: 4px 0 12px; }
+.backup-list { display: flex; flex-direction: column; gap: 8px; max-height: 52vh; overflow-y: auto; }
+.backup-empty { color: var(--muted); font-size: 13px; padding: 18px 4px; text-align: center; }
+.backup-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  background: var(--panel);
+}
+.backup-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.backup-time { color: var(--text); font-weight: 600; font-size: 13px; }
+.backup-tag {
+  align-self: flex-start; font-size: 11px; color: #4a6fa5;
+  background: #eef3fb; border-radius: 4px; padding: 1px 6px;
+}
+.backup-tag.base { color: #8a5a00; background: #fdf3e0; }
+.backup-label { color: var(--muted); font-size: 12px; word-break: break-all; }
+.backup-restore {
+  flex: 0 0 auto; border: 1px solid var(--primary); color: var(--primary);
+  background: transparent; border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+}
+.backup-restore:hover { background: var(--primary); color: #fff; }
+.backup-restore:disabled { opacity: .5; cursor: default; }
+
