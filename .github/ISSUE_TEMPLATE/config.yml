@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用咨询与问答
+    url: https://github.com/RobustBody/flashstar/discussions
+    about: 使用上的疑问、使用技巧交流，请到 Discussions
+  - name: 隐私政策
+    url: https://robustbody.github.io/flashstar-privacy/
+    about: 查看本扩展如何处理数据的完整说明
