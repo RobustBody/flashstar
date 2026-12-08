@@ -8,7 +8,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.22</title>
+<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.23</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -17,7 +17,7 @@
   <!-- ================= 顶部 ================= -->
   <header class="app-header">
     <span class="app-title"><span class="app-logo"><img src="icon128.png" alt=""></span><span class="app-title-text"><span class="app-title-main">FlashStar·闪电星</span><span class="app-title-sub">-浏览器收藏夹整理工具</span></span></span>
-    <span class="badge">v4.9.22</span>
+    <span class="badge">v4.9.23</span>
     <span class="save-state" id="saveState"></span>
     <div class="header-actions">
       <button class="header-btn primary" id="btnAdd" title="添加收藏到当前文件夹">＋ 添加收藏</button>
@@ -243,6 +243,15 @@
     <button id="ctxDelete" class="danger">🗑 删除文件夹</button>
     <button id="ctxAddBm">＋ 添加收藏</button>
     <button id="ctxAdd">＋ 添加文件夹</button>
+  </div>
+
+  <!-- ================= 回退进行中的全屏遮罩（防止同步期间误操作） ================= -->
+  <div class="restore-overlay" id="restoreOverlay">
+    <div class="restore-box">
+      <span class="restore-spinner"></span>
+      <div class="restore-title">正在回退收藏夹…</div>
+      <div class="restore-sub">正在写回浏览器，完成后自动返回，请勿关闭页面</div>
+    </div>
   </div>
 
 </div>

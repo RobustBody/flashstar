@@ -927,6 +927,8 @@ async function restoreBackup(id) {
     throw new Error("备份记录不存在或已损坏");
   }
   recordBackup.enabled = false; // 回退过程不自动记录，避免污染时间线
+  const overlay = $("#restoreOverlay");
+  if (overlay) overlay.classList.add("show"); // 遮住全部操作，避免同步期间误改数据
   try {
     data.folders = rec.folders;
     data.bookmarks = rec.bookmarks;
@@ -946,6 +948,7 @@ async function restoreBackup(id) {
     } else { save(); }
   } finally {
     recordBackup.enabled = true;
+    if (overlay) overlay.classList.remove("show");
   }
 }
 
