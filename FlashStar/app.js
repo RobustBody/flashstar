@@ -925,12 +925,29 @@ async function recordBackup(label, kind) {
 }
 recordBackup.enabled = true;
 
-/** 操作前备份：在改动数据「之前」抓取当前完整快照，回退到它即可撤销本次操作。
- *  recordBackup 内的 snapshotNow() 在首个 await 之前同步执行，故已抓取的快照不受后续数据修改影响。
- *  删除类操作由 deleteRecoverTip() 负责删除前备份（含失败原因提示），无需重复调用。 */
-function backupBefore(opName) {
-  recordBackup(opName + "前", "auto");
+/** 操作前备份（阻塞式）：所有改动数据的操作必须先 await 本函数，成功才继续执行。
+ *  - 备份成功 → 返回 true，调用方执行操作；
+ *  - 备份失败 → 弹「备份异常请手动备份」提示并返回 false，调用方取消本次操作，
+ *    保证不会在「无备份可回退」的状态下改动数据。
+ *  recordBackup 内的 snapshotNow() 在首个 await 之前同步执行，抓取的是操作前状态。 */
+async function backupBefore(opName) {
+  const res = await recordBackup(opName + "前", "auto");
+  if (res && res.ok) return true;
+  // 备份失败：区分原因给提示
+  let reason = "";
+  if (res && res.error) {
+    const n = (res.error && res.error.name) || "";
+    const m = (res.error && res.error.message) || "";
+    if (/QuotaExceeded/i.test(n + m)) reason = "本机存储空间不足";
+    else if (n || m) reason = n + (m ? "：" + m : "");
+  }
+  const reasonText = reason ? `\n\n原因：${reason}` : "";
+  alert(`「${opName}」前自动备份异常，本次操作已取消。\n\n自动回退备份异常，请手动备份文件后谨慎操作：请先点顶部「导出」把收藏保存为 HTML 文件，再重试本操作。${reasonText}`);
+  return false;
 }
+
+/** 备份成功后的统一提示文案（放进确认框，告知可回退到操作前状态） */
+const BACKUP_OK_TIP = "已自动备份当前状态，操作后可在「备份/回退」中回退到操作前的状态。";
 
 /** 回退到指定快照：恢复数据 → 真正写回浏览器（差异同步） */
 async function restoreBackup(id) {
@@ -1639,28 +1656,6 @@ function markDeleteTipShown() {
   try { localStorage.setItem(DELETE_TIP_SHOWN_KEY, "1"); } catch (e) { /* 存储不可用时退化为每次确认，可接受 */ }
 }
 
-/** 删除前备份：在删除发生「之前」主动存一条当前状态快照，按结果返回提示 HTML。
- *  关键：save() 里的快照是删除后的状态，救不回被删项；只有删除前这条才能回退恢复。
- *  - 备份成功 → 告知可回退到删除前的状态；
- *  - 备份失败 → 说明原因并建议先导出 HTML，任何场景都返回失败提示。 */
-async function deleteRecoverTip(opName = "删除") {
-  const label = opName + "前";
-  const res = await recordBackup(label, "auto");
-  if (res && res.ok) {
-    return "已自动备份当前状态，删除后可在「备份/回退」中回退到删除前的状态。";
-  }
-  // 备份失败：区分原因给提示
-  let reason = "";
-  if (res && res.error) {
-    const n = (res.error && res.error.name) || "";
-    const m = (res.error && res.error.message) || "";
-    if (/QuotaExceeded/i.test(n + m)) reason = "本机存储空间不足";
-    else if (n || m) reason = n + (m ? "：" + m : "");
-  }
-  const reasonText = reason ? `（原因：${escHtml(reason)}）` : "";
-  return `删除前自动备份失败${reasonText}，删除后将无法回退。建议先点「导出」把收藏保存为 HTML 文件到本地，再执行删除。`;
-}
-
 /** 通用确认弹窗：删除收藏 / 删除文件夹共用 */
 function showConfirm({ title, bodyHtml, confirmText = "确认", danger = true, onConfirm }) {
   $("#modalTitle").textContent = title;
@@ -1677,22 +1672,20 @@ function closeConfirm() {
   pendingConfirm = null;
 }
 
-/** 删除单个收藏：首次弹确认框（并说明后续不再确认），之后直接删除。
- *  无论是否弹窗，删除前都静默备份；备份失败时即使后续不弹窗，也用状态栏告知风险。 */
+/** 删除单个收藏：先备份，备份失败则取消操作；首次弹确认框（说明后续不再确认），之后直接删除。 */
 async function showDeleteConfirm(bm) {
-  const recoverTip = await deleteRecoverTip("删除单个收藏");
+  if (!await backupBefore("删除单个收藏")) return; // 备份失败：已弹提示并取消
   const doDelete = () => {
     data.bookmarks = data.bookmarks.filter(b => b.id !== bm.id);
     renderBookmarks();
     renderTree();
     save();
-    if (recoverTip.indexOf("备份失败") >= 0) setSaveState("已删除 · 但备份失败，本次无法回退", "error");
   };
   if (isDeleteTipShown()) { doDelete(); return; } // 后续：不再弹确认框，直接删除
 
   showConfirm({
     title: "删除收藏",
-    bodyHtml: `确定要删除收藏「<b>${escHtml(bm.name)}</b>」吗？<br>删除后将不再显示该链接。<br>${recoverTip}` +
+    bodyHtml: `确定要删除收藏「<b>${escHtml(bm.name)}</b>」吗？<br>删除后将不再显示该链接。<br>${BACKUP_OK_TIP}` +
       `<span class="tip-note">这是首次删除确认：之后删除单个收藏将直接执行、不再弹此确认框；每次删除仍会自动备份，误删可在「备份/回退」中恢复。</span>`,
     confirmText: "确认删除",
     onConfirm: () => {
@@ -1764,7 +1757,7 @@ function startInlineEdit(el, field, bm) {
   let finished = false; // 防止 blur 与 Enter 重复触发
 
   /** 结束编辑：commit=true 保存并退出，false 放弃并退出 */
-  function finish(commit) {
+  async function finish(commit) {
     if (finished) return;
     finished = true;
 
@@ -1775,17 +1768,21 @@ function startInlineEdit(el, field, bm) {
           // 清空 → 当取消处理，保留原值
           el.textContent = original;
         } else if (val !== original) {
-          backupBefore(field === "url" ? "修改链接" : "重命名收藏");
-          if (field === "url") {
-            // 图标映射跟随 URL 迁移，避免改链接后图标丢失
-            if (iconMap[original]) { iconMap[val] = iconMap[original]; delete iconMap[original]; }
-            bm.icon = iconMap[val] || "";
-            bm.url = val;
+          // 先备份，失败则保留原值并取消本次改名/改链接
+          if (!await backupBefore(field === "url" ? "修改链接" : "重命名收藏")) {
+            el.textContent = original;
           } else {
-            bm.name = val;
+            if (field === "url") {
+              // 图标映射跟随 URL 迁移，避免改链接后图标丢失
+              if (iconMap[original]) { iconMap[val] = iconMap[original]; delete iconMap[original]; }
+              bm.icon = iconMap[val] || "";
+              bm.url = val;
+            } else {
+              bm.name = val;
+            }
+            el.textContent = val;   // ★ 直接写回被编辑的那个元素
+            save();
           }
-          el.textContent = val;     // ★ 直接写回被编辑的那个元素
-          save();
         }
       }
     } finally {
@@ -1891,11 +1888,11 @@ function clearDragState() {
 }
 
 /** 移动收藏到目标文件夹 */
-function moveBookmarkTo(bmId, targetId) {
+async function moveBookmarkTo(bmId, targetId) {
   targetId = effectiveTargetId(targetId);
   const bm = data.bookmarks.find(b => b.id === bmId);
   if (!bm) return false;
-  backupBefore("移动收藏");
+  if (!await backupBefore("移动收藏")) return false;
   bm.folderId = targetId;
   renderTree();
   renderBookmarks();
@@ -1904,7 +1901,7 @@ function moveBookmarkTo(bmId, targetId) {
 }
 
 /** 移动文件夹到目标文件夹下（targetId 为 null = 根目录） */
-function moveFolderTo(folderId, targetId) {
+async function moveFolderTo(folderId, targetId) {
   if (isVirtualRoot(folderId)) return false;
   targetId = effectiveTargetId(targetId);
   const parentId = findParentFolderId(folderId);
@@ -1918,7 +1915,7 @@ function moveFolderTo(folderId, targetId) {
   const targetList = targetHit ? (targetHit.folder.children || (targetHit.folder.children = [])) : data.folders;
   const idx = sourceList.findIndex(f => f.id === folderId);
   if (idx < 0) return false;
-  backupBefore("移动文件夹");
+  if (!await backupBefore("移动文件夹")) return false;
 
   const [folder] = sourceList.splice(idx, 1);
   targetList.push(folder);
@@ -1932,7 +1929,7 @@ function moveFolderTo(folderId, targetId) {
  * 左侧树拖拽排序：把文件夹插入到目标行的前/后（可跨层级）
  * 目标为根目录行时用 targetId = null、before 决定插到根节点列表首尾
  */
-function reorderFolder(folderId, targetId, before) {
+async function reorderFolder(folderId, targetId, before) {
   if (isVirtualRoot(folderId)) return false;
   if (isVirtualRoot(targetId)) return false; // 内置根目录不参与排序
   if (IS_EXTENSION && targetId === null) return false; // 根目录统一落到「其他收藏夹」
@@ -1950,7 +1947,7 @@ function reorderFolder(folderId, targetId, before) {
 
   const srcIdx = sourceList.findIndex(f => f.id === folderId);
   if (srcIdx < 0) return false;
-  backupBefore("文件夹排序");
+  if (!await backupBefore("文件夹排序")) return false;
   const [folder] = sourceList.splice(srcIdx, 1);
 
   if (targetId === null) {
@@ -1969,12 +1966,12 @@ function reorderFolder(folderId, targetId, before) {
 }
 
 /** 右侧展示区混排排序：把拖拽项放到当前目录，并插入到目标项前/后（文件夹+收藏可交叉） */
-function reorderInList(dragId, dragType, targetId, before) {
+async function reorderInList(dragId, dragType, targetId, before) {
   if (targetId === dragId) return false;
   const parentId = currentFolderId;
   const parentHit = parentId === null ? null : findFolder(parentId);
   if (parentId !== null && !parentHit) return false;
-  backupBefore("卡片排序");
+  if (!await backupBefore("卡片排序")) return false;
 
   // ① 若拖拽项不在当前目录，先移入当前目录
   if (dragType === "folder") {
@@ -2007,13 +2004,13 @@ function reorderInList(dragId, dragType, targetId, before) {
 }
 
 /** 执行放下：多选状态下整组移动，否则单条目移动 */
-function performDrop(targetId) {
+async function performDrop(targetId) {
   targetId = effectiveTargetId(targetId);
   if (!dragData || !isValidDropTarget(targetId)) return false;
   let ok = false;
 
   if (dragBatch && dragBatch.length > 1) {
-    backupBefore("拖拽批量移动");
+    if (!await backupBefore("拖拽批量移动")) { clearDragState(); return false; }
     dragBatch.forEach(key => {
       const split = key.indexOf(":");
       const type = key.slice(0, split), id = key.slice(split + 1);
@@ -2033,8 +2030,8 @@ function performDrop(targetId) {
     }
   } else {
     ok = dragData.type === "folder"
-      ? moveFolderTo(dragData.id, targetId)
-      : moveBookmarkTo(dragData.id, targetId);
+      ? await moveFolderTo(dragData.id, targetId)
+      : await moveBookmarkTo(dragData.id, targetId);
   }
 
   clearDragState();
@@ -2509,7 +2506,7 @@ $("#importFile").addEventListener("change", (e) => {
     if (IS_EXTENSION && detectTopMobile(reader.result) && !importRootFolder("mobile")) {
       mobileFallbackType = await askMobileFallback();
     }
-    backupBefore("导入收藏");
+    if (!await backupBefore("导入收藏")) return; // 备份失败：取消导入
     const result = importBookmarks(reader.result, mobileFallbackType);
     normalizeOrder(); // 新内容已追加到各目录 children 末尾，这里补齐混合顺序表
     renderTree();
@@ -2739,13 +2736,13 @@ function showAddModal() {
   setTimeout(() => $("#addName").focus(), 30);
 }
 
-function confirmAddBookmark() {
+async function confirmAddBookmark() {
   const name = $("#addName").value.trim();
   const url = $("#addUrl").value.trim();
   if (!name) { alert("请输入收藏名称"); return; }
   if (!url) { alert("请输入链接 URL"); return; }
   const ids = collectAllIds();
-  backupBefore("新增收藏");
+  if (!await backupBefore("新增收藏")) return; // 备份失败：取消新增
   data.bookmarks.push({ id: genId(ids, "bm"), name, url, folderId: effectiveTargetId(currentFolderId) });
   $("#addModal").classList.remove("show");
   renderTree();
@@ -2814,11 +2811,11 @@ async function confirmDeleteFolder(id) {
   const ids = collectFolderTreeIds(id);
   const bmCount = data.bookmarks.filter(b => ids.includes(b.folderId)).length;
   const subCount = ids.length - 1;
-  const recoverTip = await deleteRecoverTip("删除文件夹");
+  if (!await backupBefore("删除文件夹")) return; // 备份失败：已弹提示并取消
   showConfirm({
     title: "删除文件夹",
     bodyHtml: `确定要删除文件夹「<b>${escHtml(hit.folder.name)}</b>」吗？<br>` +
-      `其中的 <b>${subCount}</b> 个子文件夹和 <b>${bmCount}</b> 条收藏将一并删除。<br>${recoverTip}`,
+      `其中的 <b>${subCount}</b> 个子文件夹和 <b>${bmCount}</b> 条收藏将一并删除。<br>${BACKUP_OK_TIP}`,
     confirmText: "确认删除",
     onConfirm: () => {
       removeFolderFromList(data.folders, id);
@@ -2869,14 +2866,14 @@ function startFolderRename(folderId, area = "tree") {
   input.focus();
   input.select(); // 新建的"新建文件夹"可直接输入覆盖
 
-  function finish(commit) {
+  async function finish(commit) {
     if (finished) return;
     finished = true;
     const val = input.value.trim();
     input.remove();
     targetEl.style.display = "";
     if (commit && val && val !== original) {
-      backupBefore("重命名文件夹");
+      if (!await backupBefore("重命名文件夹")) return; // 备份失败：放弃改名
       hit.folder.name = val;
       save();
       renderTree();          // 刷新左侧名称（展开状态会被保留）
@@ -2910,12 +2907,12 @@ function findParentFolderId(id, list = data.folders, parentId = null) {
 }
 
 /** 在指定父目录的列表最上面插入待命名文件夹，并立即进入行内编辑 */
-function addFolderAtTop(parentId, area = "card") {
+async function addFolderAtTop(parentId, area = "card") {
   parentId = effectiveTargetId(parentId);
   const parentHit = findFolder(parentId);
   const siblings = parentHit ? parentHit.folder.children : data.folders;
   const folder = { id: genId(collectAllIds(), "folder"), name: "新建文件夹", children: [] };
-  backupBefore("新建文件夹");
+  if (!await backupBefore("新建文件夹")) return; // 备份失败：取消新建
   siblings.unshift(folder);
   save(); // 先落盘占位；命名完成后再保存一次
 
@@ -3037,7 +3034,7 @@ function showNewFolderModal() {
   setTimeout(() => $("#newFolderName").focus(), 30);
 }
 
-function confirmNewFolder() {
+async function confirmNewFolder() {
   let name = $("#newFolderName").value.trim();
   if (!name) { alert("请输入文件夹名称"); return; }
 
@@ -3054,7 +3051,7 @@ function confirmNewFolder() {
   }
 
   const folder = { id: genId(collectAllIds(), "folder"), name, children: [] };
-  backupBefore("新建文件夹");
+  if (!await backupBefore("新建文件夹")) return; // 备份失败：取消新建
   if (parentHit) parentHit.folder.children.push(folder);
   else data.folders.push(folder);
 
@@ -3209,10 +3206,10 @@ $("#moveCancel").addEventListener("click", () => $("#moveModal").classList.remov
 $("#moveModal").addEventListener("click", (e) => {
   if (e.target === $("#moveModal")) $("#moveModal").classList.remove("show");
 });
-$("#moveConfirm").addEventListener("click", () => {
+$("#moveConfirm").addEventListener("click", async () => {
   const targetId = moveTargetId;
   let moved = 0, skipped = 0;
-  backupBefore("批量移动");
+  if (!await backupBefore("批量移动")) return; // 备份失败：取消批量移动
   selectedKeys.forEach(key => {
     const split = key.indexOf(":");
     const type = key.slice(0, split), id = key.slice(split + 1);
@@ -3246,13 +3243,13 @@ $("#btnBatchDelete").addEventListener("click", async () => {
   folderIds.forEach(id => collectFolderTreeIds(id).forEach(x => allFolderIds.add(x)));
   const extraBmCount = data.bookmarks.filter(b =>
     !bmIds.includes(b.id) && allFolderIds.has(b.folderId)).length;
-  const recoverTip = await deleteRecoverTip("批量删除");
+  if (!await backupBefore("批量删除")) return; // 备份失败：已弹提示并取消
 
   showConfirm({
     title: "批量删除",
     bodyHtml: `确定删除选中的 <b>${bmIds.length}</b> 条收藏、<b>${folderIds.length}</b> 个文件夹吗？` +
       (extraBmCount ? `<br>文件夹内另有 <b>${extraBmCount}</b> 条收藏会一并删除。` : "") +
-      `<br>${recoverTip}`,
+      `<br>${BACKUP_OK_TIP}`,
     confirmText: "确认删除",
     onConfirm: () => {
       folderIds.forEach(id => removeFolderFromList(data.folders, id));
