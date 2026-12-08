@@ -22,7 +22,7 @@ FlashStar 是一款专注于**浏览器收藏夹整理**的扩展。点开工具
 
 FlashStar 已在应用市场上架，可从以下商店安装：
 
-- [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/FlashStar%C2%B7%E9%97%AA%E7%94%B5%E6%98%9F-%E6%B5%8F%E8%A7%88%E5%99%A8%E6%94%B6%E8%97%8F%E5%A4%B9%E6%95%B4%E7%90%86%E5%B7%A5%E5%85%B7/jgpgifglihobmahancjbcaninjnhkapo)
+- [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jgpgifglihobmahancjbcaninjnhkapo)
 - [360 应用市场](https://ext.se.360.cn/#/extension-detail?id=fnecidhglhpiigckakojofbjmopjppnn)
 
 也可在本仓库 Releases 下载后以开发者模式加载。
