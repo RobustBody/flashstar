@@ -1604,33 +1604,28 @@ function buildBookmarkItem(bm, path = "") {
    ============================================================ */
 let pendingConfirm = null;
 
-/** 单个删除的恢复提示是否已展示过（持久化，避免每次删除都打扰）
- *  v4.9.20：只控制「单个收藏删除」的一次性提示；备份失败提示与批量/文件夹删除不受影响。 */
+/** 单个删除的「首次确认」是否已展示过（持久化）。
+ *  v4.9.20 修正：降频的是删除确认框本身——首次弹确认框，之后单个删除直接执行；
+ *  静默备份每次都做，批量删除与删除文件夹的确认框不受影响。 */
 const DELETE_TIP_SHOWN_KEY = "bookmark-manager:delete-tip-shown:v1";
 function isDeleteTipShown() {
   try { return localStorage.getItem(DELETE_TIP_SHOWN_KEY) === "1"; } catch (e) { return false; }
 }
 function markDeleteTipShown() {
-  try { localStorage.setItem(DELETE_TIP_SHOWN_KEY, "1"); } catch (e) { /* 存储不可用时下次仍会提醒，可接受 */ }
+  try { localStorage.setItem(DELETE_TIP_SHOWN_KEY, "1"); } catch (e) { /* 存储不可用时退化为每次确认，可接受 */ }
 }
 
-/** 删除前的恢复提示：在删除发生「之前」主动存一条当前状态快照，按结果动态提示。
+/** 删除前备份：在删除发生「之前」主动存一条当前状态快照，按结果返回提示 HTML。
  *  关键：save() 里的快照是删除后的状态，救不回被删项；只有删除前这条才能回退恢复。
- *  - oneTime=true （单个收藏删除）：恢复提示只在首次展示，并明确告知「仅首次提醒」，此后静默备份；
- *  - oneTime=false（批量删除 / 删除文件夹）：每次都展示恢复提示；
- *  - 备份失败：任何场景、任何次数都展示失败提示，避免用户在不知情下失去回退点。
- *  返回提示 HTML 片段，空字符串表示不展示。 */
-async function deleteRecoverTip(oneTime = false) {
+ *  - 备份成功 → 告知可回退到删除前的状态；
+ *  - 备份失败 → 说明原因并建议先导出 HTML，任何场景都返回失败提示。 */
+async function deleteRecoverTip() {
   const label = "删除前备份";
   const res = await recordBackup(label, "auto");
   if (res && res.ok) {
-    const okTip = "已自动备份当前状态，删除后可在「备份/回退」中回退到删除前的状态。";
-    if (!oneTime) return okTip;
-    if (isDeleteTipShown()) return "";
-    markDeleteTipShown();
-    return okTip + `<span class="tip-note">此提示只在首次删除时显示，后续默认不再提醒；但每次删除仍会自动备份，可随时在「备份/回退」中回退。</span>`;
+    return "已自动备份当前状态，删除后可在「备份/回退」中回退到删除前的状态。";
   }
-  // 备份失败：区分原因给提示（不受一次性标记影响，每次都提醒）
+  // 备份失败：区分原因给提示
   let reason = "";
   if (res && res.error) {
     const n = (res.error && res.error.name) || "";
@@ -1658,18 +1653,27 @@ function closeConfirm() {
   pendingConfirm = null;
 }
 
+/** 删除单个收藏：首次弹确认框（并说明后续不再确认），之后直接删除。
+ *  无论是否弹窗，删除前都静默备份；备份失败时即使后续不弹窗，也用状态栏告知风险。 */
 async function showDeleteConfirm(bm) {
-  const recoverTip = await deleteRecoverTip(true); // 单个删除：提示仅首次展示
+  const recoverTip = await deleteRecoverTip();
+  const doDelete = () => {
+    data.bookmarks = data.bookmarks.filter(b => b.id !== bm.id);
+    renderBookmarks();
+    renderTree();
+    save();
+    if (recoverTip.indexOf("备份失败") >= 0) setSaveState("已删除 · 但备份失败，本次无法回退", "error");
+  };
+  if (isDeleteTipShown()) { doDelete(); return; } // 后续：不再弹确认框，直接删除
+
   showConfirm({
     title: "删除收藏",
-    bodyHtml: `确定要删除收藏「<b>${escHtml(bm.name)}</b>」吗？<br>删除后将不再显示该链接。` +
-      (recoverTip ? `<br>${recoverTip}` : ""),
+    bodyHtml: `确定要删除收藏「<b>${escHtml(bm.name)}</b>」吗？<br>删除后将不再显示该链接。<br>${recoverTip}` +
+      `<span class="tip-note">这是首次删除确认：之后删除单个收藏将直接执行、不再弹此确认框；每次删除仍会自动备份，误删可在「备份/回退」中恢复。</span>`,
     confirmText: "确认删除",
     onConfirm: () => {
-      data.bookmarks = data.bookmarks.filter(b => b.id !== bm.id);
-      renderBookmarks();
-      renderTree();
-      save();
+      markDeleteTipShown(); // 真正删除过一次后才记住，取消的话下次仍提醒
+      doDelete();
     }
   });
 }
