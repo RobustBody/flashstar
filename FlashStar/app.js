@@ -861,15 +861,16 @@ function backupList() {
 function backupDelete(id) {
   return backupTx("readwrite", store => store.delete(id));
 }
-/** 按类型裁剪：全量备份保留最近 BACKUP_MAX_FULL 条，增量快照保留最近 BACKUP_MAX_INCR 条 */
-async function backupTrim() {
+/** 按类型裁剪：全量备份保留最近 keepFull 条，增量快照保留最近 keepIncr 条。
+ *  默认走常规上限；配额满导致写入失败时可传更小的数量做紧急裁剪以腾出空间。 */
+async function backupTrim(keepFull = BACKUP_MAX_FULL, keepIncr = BACKUP_MAX_INCR) {
   const rows = await backupList(); // 时间倒序：新→旧
   if (!rows || !rows.length) return;
   const full = rows.filter(r => r.kind === "base");
   const incr = rows.filter(r => r.kind !== "base");
   const toDelete = [];
-  if (full.length > BACKUP_MAX_FULL) toDelete.push(...full.slice(BACKUP_MAX_FULL));
-  if (incr.length > BACKUP_MAX_INCR) toDelete.push(...incr.slice(BACKUP_MAX_INCR));
+  if (full.length > keepFull) toDelete.push(...full.slice(keepFull));
+  if (incr.length > keepIncr) toDelete.push(...incr.slice(keepIncr));
   for (const r of toDelete) {
     try { await backupDelete(r.id); } catch (e) { /* 忽略单条删除失败 */ }
   }
@@ -899,7 +900,21 @@ async function recordBackup(label, kind) {
       iconMap: Object.assign({}, iconMap),
       counts: counted
     };
-    await backupAdd(rec);
+    try {
+      await backupAdd(rec);
+    } catch (addErr) {
+      // 写入失败（多为配额满）：先按常规上限裁掉旧快照腾空间，再试一次。
+      // 仍写不下（快照体积大/配额紧张）则紧急裁剪到更小数量后最后重试一次。
+      console.warn("[backup] 快照写入失败，裁剪后重试", addErr);
+      await backupTrim();
+      try {
+        await backupAdd(rec);
+      } catch (retryErr) {
+        console.warn("[backup] 常规裁剪后仍写不下，紧急裁剪后重试", retryErr);
+        await backupTrim(10, 20);
+        await backupAdd(rec);
+      }
+    }
     await backupTrim();
     return { ok: true };
   } catch (e) {
