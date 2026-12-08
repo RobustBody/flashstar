@@ -40,6 +40,10 @@ FlashStar 已在应用市场上架，可从以下商店安装：
 - 报告 Bug：[新建 Issue](../../issues/new/choose)
 - 使用咨询：[Discussions](../../discussions)
 
+## 支持项目
+
+如果 FlashStar 对你有帮助，欢迎在 [爱发电](https://afdian.com/a/RobustBody) 支持后续开发与维护。
+
 ## 许可证
 
 本项目采用 [GNU General Public License v3.0](LICENSE) 开源。
