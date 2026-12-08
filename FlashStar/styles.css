@@ -404,6 +404,10 @@ body {
   word-break: break-all;
 }
 .confirm-modal .modal-body b { color: var(--text); font-weight: 600; }
+/* 首次删除提示的补充说明：比正文更淡，避免喧宾夺主 */
+.confirm-modal .modal-body .tip-note {
+  display: block; margin-top: 6px; font-size: 12px; opacity: .82;
+}
 .confirm-modal .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .modal-btn {
   border: 1px solid var(--border);
