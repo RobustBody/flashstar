@@ -8,7 +8,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.25</title>
+<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.26</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -17,7 +17,7 @@
   <!-- ================= 顶部 ================= -->
   <header class="app-header">
     <span class="app-title"><span class="app-logo"><img src="icon128.png" alt=""></span><span class="app-title-text"><span class="app-title-main">FlashStar·闪电星</span><span class="app-title-sub">-浏览器收藏夹整理工具</span></span></span>
-    <span class="badge">v4.9.25</span>
+    <span class="badge">v4.9.26</span>
     <span class="save-state" id="saveState"></span>
     <div class="header-actions">
       <button class="header-btn primary" id="btnAdd" title="添加收藏到当前文件夹">＋ 添加收藏</button>
@@ -187,7 +187,7 @@
     <div class="confirm-modal backup-modal">
       <div class="modal-title">备份与回退</div>
       <div class="modal-body">
-        <div class="modal-tip">浏览器会话内首次打开自动存一份全量备份（刷新不重复存）；每次操作（排序、移动、改名、删除、导入等）<b>开始前</b>会存一份增量快照，标签如「卡片排序前」，表示这次操作之前的状态——选它「回退到此」即可撤销该操作。点「立即备份」也是存全量备份。全量备份最多保留 50 条、增量快照最多保留 100 条，超出自动裁剪。</div>
+        <div class="modal-tip">浏览器会话内首次打开自动存一份全量备份（刷新不重复存）；每次操作（排序、移动、改名、删除、导入等）<b>开始前</b>会存一份增量快照，标签如「卡片排序前」，表示这次操作之前的状态——选它「回退到此」即可撤销该操作。点「立即备份」也是存全量备份。全量备份最多保留 50 条、增量快照最多保留 100 条，超出会自动裁剪；若本机存储空间不足、需要额外清理旧快照才能保存，会先弹窗征求你的同意，取消则本次备份与操作都不执行。</div>
         <div class="backup-notice">
           <b>重要：自动快照保存在浏览器内</b>，若清除网站的浏览数据，这些快照会一并丢失，届时无法回退。想把收藏长期留作保险，请点下方「导出备份到磁盘」保存为标准书签 HTML 文件（存在电脑磁盘上，不受清除浏览数据影响）。
           <br>万一日后误删又清除了数据，可用顶部「增量导入」选择这份 HTML，把收藏导回。
