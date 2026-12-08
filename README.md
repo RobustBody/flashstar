@@ -20,12 +20,14 @@ FlashStar 是一款专注于**浏览器收藏夹整理**的扩展。点开工具
 
 ## 安装
 
-FlashStar 已在应用市场上架，可从以下商店安装：
+FlashStar 已在部分扩展应用市场上架，可从以下商店安装：
 
 - [Edge 加载项商店](https://microsoftedge.microsoft.com/addons/detail/jgpgifglihobmahancjbcaninjnhkapo)
 - [360 应用市场](https://ext.se.360.cn/#/extension-detail?id=fnecidhglhpiigckakojofbjmopjppnn)
 
-也可在本仓库 Releases 下载后以开发者模式加载。
+Chrome / 其他 Chromium 用户：
+- 可在本仓库 [Releases](https://github.com/RobustBody/flashstar/releases/latest) 下载后以开发者模式加载。
+- 安装方法： [下载最新发布版本](https://github.com/RobustBody/flashstar/releases/latest) → 解压到一个固定文件夹（装好后别删）→ 打开 chrome://extensions → 开启右上角「开发者模式」 → 把下载解压后的文件夹直接拖动到此页面 || 或 → 点「加载已解压的扩展程序」→ 选刚解压的文件夹
 
 ## 隐私
 
