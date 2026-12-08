@@ -862,16 +862,20 @@ function backupDelete(id) {
   return backupTx("readwrite", store => store.delete(id));
 }
 /** 预览裁剪将删除哪些旧快照（不改动数据）。rows 时间倒序：新→旧，slice 从最旧一端取。
- *  返回 { full, incr, total, toDelete }，供裁剪确认框告知用户将删除的数量。 */
+ *  只删「超出保留上限」的最旧部分；remainFull/remainIncr 为裁剪后各类实际剩余数（非上限常量）。
+ *  返回 { full, incr, total, toDelete, remainFull, remainIncr }。 */
 async function backupTrimPreview(keepFull = BACKUP_MAX_FULL, keepIncr = BACKUP_MAX_INCR) {
   const rows = await backupList();
-  if (!rows || !rows.length) return { full: 0, incr: 0, total: 0, toDelete: [] };
+  if (!rows || !rows.length) return { full: 0, incr: 0, total: 0, toDelete: [], remainFull: 0, remainIncr: 0 };
   const full = rows.filter(r => r.kind === "base");
   const incr = rows.filter(r => r.kind !== "base");
   const delFull = full.length > keepFull ? full.slice(keepFull) : [];
   const delIncr = incr.length > keepIncr ? incr.slice(keepIncr) : [];
   const toDelete = delFull.concat(delIncr);
-  return { full: delFull.length, incr: delIncr.length, total: toDelete.length, toDelete };
+  return {
+    full: delFull.length, incr: delIncr.length, total: toDelete.length, toDelete,
+    remainFull: full.length - delFull.length, remainIncr: incr.length - delIncr.length
+  };
 }
 
 /** 删除指定快照（逐条，忽略单条失败） */
@@ -888,7 +892,7 @@ async function backupTrim(keepFull = BACKUP_MAX_FULL, keepIncr = BACKUP_MAX_INCR
   await deleteSnapshots(pv.toDelete);
 }
 
-/** 裁剪前询问用户：告知将删除的最旧回退点数量。确定返回 true，取消返回 false。
+/** 裁剪前询问用户：告知将删除的最旧回退点数量、以及其余保留的实际数量。确定返回 true，取消返回 false。
  *  urgent=true 表示紧急裁剪（保留数量更少），文案相应强调。
  *  没有可裁剪的快照时直接返回 true（无需打扰用户）。 */
 async function confirmBackupTrim(keepFull, keepIncr, urgent) {
@@ -902,7 +906,7 @@ async function confirmBackupTrim(keepFull, keepIncr, urgent) {
     title: "备份空间不足 · 清理旧快照确认",
     bodyHtml: `本次自动备份未能写入（${scope}）。<br><br>` +
       `继续前将删除 <b>${pv.total}</b> 条最旧的回退点：${parts.join("、")}。<br>` +
-      `删除后这些旧状态将无法再回退；最近的 ${keepFull} 条全量备份和 ${keepIncr} 条自动快照会保留。<br><br>` +
+      `删除后这些旧状态将无法再回退；其余 <b>${pv.remainFull}</b> 条全量备份和 <b>${pv.remainIncr}</b> 条自动快照不受影响。<br><br>` +
       `确定要清理旧快照并继续备份吗？<span class="tip-note">取消则本次备份与操作都不执行。</span>`,
     confirmText: "清理并继续",
     danger: false
