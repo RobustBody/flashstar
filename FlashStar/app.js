@@ -967,9 +967,10 @@ async function renderBackupPanel() {
 }
 
 /** 保存当前数据到本机浏览器；失败不打断操作，只在顶部提示 */
-function save() {
+function save(opLabel) {
   normalizeOrder(); // 任何数据变更后保存前，先保证混合顺序表与数据一致
-  recordBackup("改动后自动快照", "auto"); // v4.10：每步操作留痕，可回退
+  // 按操作类型给自动快照打标签，备份面板里可直接看出每次改动是什么，便于选对回退点
+  recordBackup(opLabel || "改动后自动快照", "auto");
   // 扩展环境：所有改动自动差异同步到浏览器收藏夹（串行执行，避免竞态）
   if (BM) {
     // 浏览器暂不支持写入：只存页面本地，避免报错
@@ -1619,8 +1620,8 @@ function markDeleteTipShown() {
  *  关键：save() 里的快照是删除后的状态，救不回被删项；只有删除前这条才能回退恢复。
  *  - 备份成功 → 告知可回退到删除前的状态；
  *  - 备份失败 → 说明原因并建议先导出 HTML，任何场景都返回失败提示。 */
-async function deleteRecoverTip() {
-  const label = "删除前备份";
+async function deleteRecoverTip(opName = "删除") {
+  const label = opName + "前备份";
   const res = await recordBackup(label, "auto");
   if (res && res.ok) {
     return "已自动备份当前状态，删除后可在「备份/回退」中回退到删除前的状态。";
@@ -1656,12 +1657,12 @@ function closeConfirm() {
 /** 删除单个收藏：首次弹确认框（并说明后续不再确认），之后直接删除。
  *  无论是否弹窗，删除前都静默备份；备份失败时即使后续不弹窗，也用状态栏告知风险。 */
 async function showDeleteConfirm(bm) {
-  const recoverTip = await deleteRecoverTip();
+  const recoverTip = await deleteRecoverTip("删除单个收藏");
   const doDelete = () => {
     data.bookmarks = data.bookmarks.filter(b => b.id !== bm.id);
     renderBookmarks();
     renderTree();
-    save();
+    save("删除收藏后");
     if (recoverTip.indexOf("备份失败") >= 0) setSaveState("已删除 · 但备份失败，本次无法回退", "error");
   };
   if (isDeleteTipShown()) { doDelete(); return; } // 后续：不再弹确认框，直接删除
@@ -1760,7 +1761,7 @@ function startInlineEdit(el, field, bm) {
             bm.name = val;
           }
           el.textContent = val;     // ★ 直接写回被编辑的那个元素
-          save();
+          save(field === "url" ? "修改链接后" : "重命名收藏后");
         }
       }
     } finally {
@@ -1873,7 +1874,7 @@ function moveBookmarkTo(bmId, targetId) {
   bm.folderId = targetId;
   renderTree();
   renderBookmarks();
-  save();
+  save("移动收藏后");
   return true;
 }
 
@@ -1897,7 +1898,7 @@ function moveFolderTo(folderId, targetId) {
   targetList.push(folder);
   renderTree();
   renderBookmarks();
-  save();
+  save("移动文件夹后");
   return true;
 }
 
@@ -1935,7 +1936,7 @@ function reorderFolder(folderId, targetId, before) {
 
   renderTree();
   renderBookmarks();
-  save();
+  save("文件夹排序后");
   setSaveState("已调整文件夹排序", "ok");
   return true;
 }
@@ -1972,7 +1973,7 @@ function reorderInList(dragId, dragType, targetId, before) {
   normalizeOrder();
   renderTree();
   renderBookmarks();
-  save();
+  save("卡片排序后");
   setSaveState("已调整排列顺序", "ok");
   return true;
 }
@@ -1998,7 +1999,7 @@ function performDrop(targetId) {
       clearSelection();
       renderTree();
       selectFolder(currentFolderId);
-      save();
+      save("拖拽批量移动后");
       setSaveState(`已移动 ${dragBatch.length} 项`, "ok");
     }
   } else {
@@ -2484,7 +2485,7 @@ $("#importFile").addEventListener("change", (e) => {
     renderTree();
     clearSelection();
     selectFolder(currentFolderId);
-    save();
+    save("导入收藏后");
     if (result.folders || result.bookmarks) {
       const dup = result.skipped ? `，跳过 ${result.skipped} 条重复链接` : "";
       alert(`导入完成：新增 ${result.bookmarks} 条收藏、${result.folders} 个文件夹${dup}`);
@@ -2718,7 +2719,7 @@ function confirmAddBookmark() {
   $("#addModal").classList.remove("show");
   renderTree();
   renderBookmarks();
-  save();
+  save("新增收藏后");
 }
 
 $("#btnAdd").addEventListener("click", showAddModal);
@@ -2782,7 +2783,7 @@ async function confirmDeleteFolder(id) {
   const ids = collectFolderTreeIds(id);
   const bmCount = data.bookmarks.filter(b => ids.includes(b.folderId)).length;
   const subCount = ids.length - 1;
-  const recoverTip = await deleteRecoverTip();
+  const recoverTip = await deleteRecoverTip("删除文件夹");
   showConfirm({
     title: "删除文件夹",
     bodyHtml: `确定要删除文件夹「<b>${escHtml(hit.folder.name)}</b>」吗？<br>` +
@@ -2795,7 +2796,7 @@ async function confirmDeleteFolder(id) {
       renderTree();
       if (currentFolderId === null) selectFolder(null); // 当前目录被删则回到根目录
       else renderBookmarks();
-      save();
+      save("删除文件夹后");
     }
   });
 }
@@ -2845,7 +2846,7 @@ function startFolderRename(folderId, area = "tree") {
     targetEl.style.display = "";
     if (commit && val && val !== original) {
       hit.folder.name = val;
-      save();
+      save("重命名文件夹后");
       renderTree();          // 刷新左侧名称（展开状态会被保留）
       renderBookmarks();     // 刷新右侧文件夹卡片名称
       if (currentFolderId === folderId) $("#currentFolderName").textContent = val;
@@ -2883,7 +2884,7 @@ function addFolderAtTop(parentId, area = "card") {
   const siblings = parentHit ? parentHit.folder.children : data.folders;
   const folder = { id: genId(collectAllIds(), "folder"), name: "新建文件夹", children: [] };
   siblings.unshift(folder);
-  save(); // 先落盘占位；命名完成后再保存一次
+  save("新建文件夹后"); // 先落盘占位；命名完成后再保存一次
 
   renderTree();
   if (parentHit) {
@@ -3031,7 +3032,7 @@ function confirmNewFolder() {
     if (parentNode) parentNode.classList.add("expanded");
   }
   selectFolder(folder.id);
-  save();
+  save("新建文件夹后");
 }
 
 $("#btnNewFolder").addEventListener("click", showNewFolderModal);
@@ -3193,7 +3194,7 @@ $("#moveConfirm").addEventListener("click", () => {
   clearSelection();
   renderTree();
   selectFolder(currentFolderId);
-  save();
+  save("批量移动后");
   if (moved) setSaveState(`已移动 ${moved} 项${skipped ? `，跳过 ${skipped} 项` : ""}`, "ok");
 });
 
@@ -3210,7 +3211,7 @@ $("#btnBatchDelete").addEventListener("click", async () => {
   folderIds.forEach(id => collectFolderTreeIds(id).forEach(x => allFolderIds.add(x)));
   const extraBmCount = data.bookmarks.filter(b =>
     !bmIds.includes(b.id) && allFolderIds.has(b.folderId)).length;
-  const recoverTip = await deleteRecoverTip();
+  const recoverTip = await deleteRecoverTip("批量删除");
 
   showConfirm({
     title: "批量删除",
@@ -3226,7 +3227,7 @@ $("#btnBatchDelete").addEventListener("click", async () => {
       clearSelection();
       renderTree();
       selectFolder(currentFolderId);
-      save();
+      save("批量删除后");
     }
   });
 });
@@ -3359,6 +3360,6 @@ async function init() {
   // 渲染完成后才显示收藏卡片区；搜索/标题/列数等固定功能区始终可见，刷新时不会白一片
   document.querySelectorAll(".content-booting").forEach(el => el.classList.remove("content-booting"));
 
-  if (!BM && !restored) save();
+  if (!BM && !restored) save("页面初始化后");
 }
 init();
