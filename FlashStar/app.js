@@ -861,19 +861,53 @@ function backupList() {
 function backupDelete(id) {
   return backupTx("readwrite", store => store.delete(id));
 }
-/** 按类型裁剪：全量备份保留最近 keepFull 条，增量快照保留最近 keepIncr 条。
- *  默认走常规上限；配额满导致写入失败时可传更小的数量做紧急裁剪以腾出空间。 */
-async function backupTrim(keepFull = BACKUP_MAX_FULL, keepIncr = BACKUP_MAX_INCR) {
-  const rows = await backupList(); // 时间倒序：新→旧
-  if (!rows || !rows.length) return;
+/** 预览裁剪将删除哪些旧快照（不改动数据）。rows 时间倒序：新→旧，slice 从最旧一端取。
+ *  返回 { full, incr, total, toDelete }，供裁剪确认框告知用户将删除的数量。 */
+async function backupTrimPreview(keepFull = BACKUP_MAX_FULL, keepIncr = BACKUP_MAX_INCR) {
+  const rows = await backupList();
+  if (!rows || !rows.length) return { full: 0, incr: 0, total: 0, toDelete: [] };
   const full = rows.filter(r => r.kind === "base");
   const incr = rows.filter(r => r.kind !== "base");
-  const toDelete = [];
-  if (full.length > keepFull) toDelete.push(...full.slice(keepFull));
-  if (incr.length > keepIncr) toDelete.push(...incr.slice(keepIncr));
+  const delFull = full.length > keepFull ? full.slice(keepFull) : [];
+  const delIncr = incr.length > keepIncr ? incr.slice(keepIncr) : [];
+  const toDelete = delFull.concat(delIncr);
+  return { full: delFull.length, incr: delIncr.length, total: toDelete.length, toDelete };
+}
+
+/** 删除指定快照（逐条，忽略单条失败） */
+async function deleteSnapshots(toDelete) {
   for (const r of toDelete) {
     try { await backupDelete(r.id); } catch (e) { /* 忽略单条删除失败 */ }
   }
+}
+
+/** 按类型裁剪：全量备份保留最近 keepFull 条，增量快照保留最近 keepIncr 条。
+ *  默认走常规上限；配额满导致写入失败时可传更小的数量做紧急裁剪以腾出空间。 */
+async function backupTrim(keepFull = BACKUP_MAX_FULL, keepIncr = BACKUP_MAX_INCR) {
+  const pv = await backupTrimPreview(keepFull, keepIncr);
+  await deleteSnapshots(pv.toDelete);
+}
+
+/** 裁剪前询问用户：告知将删除的最旧回退点数量。确定返回 true，取消返回 false。
+ *  urgent=true 表示紧急裁剪（保留数量更少），文案相应强调。
+ *  没有可裁剪的快照时直接返回 true（无需打扰用户）。 */
+async function confirmBackupTrim(keepFull, keepIncr, urgent) {
+  const pv = await backupTrimPreview(keepFull, keepIncr);
+  if (pv.total <= 0) return true;
+  const parts = [];
+  if (pv.full) parts.push(`<b>${pv.full}</b> 条全量备份`);
+  if (pv.incr) parts.push(`<b>${pv.incr}</b> 条自动快照`);
+  const scope = urgent ? "常规清理后仍空间不足，需要进一步清理" : "本机存储空间不足，需要清理旧快照";
+  const ok = await askConfirm({
+    title: "备份空间不足 · 清理旧快照确认",
+    bodyHtml: `本次自动备份未能写入（${scope}）。<br><br>` +
+      `继续前将删除 <b>${pv.total}</b> 条最旧的回退点：${parts.join("、")}。<br>` +
+      `删除后这些旧状态将无法再回退；最近的 ${keepFull} 条全量备份和 ${keepIncr} 条自动快照会保留。<br><br>` +
+      `确定要清理旧快照并继续备份吗？<span class="tip-note">取消则本次备份与操作都不执行。</span>`,
+    confirmText: "清理并继续",
+    danger: false
+  });
+  return ok;
 }
 /** 统计快照里的收藏/文件夹数量 */
 function backupCount(snap) {
@@ -903,14 +937,20 @@ async function recordBackup(label, kind) {
     try {
       await backupAdd(rec);
     } catch (addErr) {
-      // 写入失败（多为配额满）：先按常规上限裁掉旧快照腾空间，再试一次。
-      // 仍写不下（快照体积大/配额紧张）则紧急裁剪到更小数量后最后重试一次。
-      console.warn("[backup] 快照写入失败，裁剪后重试", addErr);
+      // 写入失败（多为配额满）：先征询用户是否清理旧快照，确定才裁剪重试；取消则放弃本次备份。
+      console.warn("[backup] 快照写入失败，询问是否清理旧快照", addErr);
+      if (!await confirmBackupTrim(BACKUP_MAX_FULL, BACKUP_MAX_INCR, false)) {
+        return { ok: false, cancelled: true, error: addErr };
+      }
       await backupTrim();
       try {
         await backupAdd(rec);
       } catch (retryErr) {
-        console.warn("[backup] 常规裁剪后仍写不下，紧急裁剪后重试", retryErr);
+        // 常规清理后仍写不下：再次征询是否做紧急裁剪（保留数量更少）
+        console.warn("[backup] 常规清理后仍写不下，询问是否紧急清理", retryErr);
+        if (!await confirmBackupTrim(10, 20, true)) {
+          return { ok: false, cancelled: true, error: retryErr };
+        }
         await backupTrim(10, 20);
         await backupAdd(rec);
       }
@@ -933,6 +973,11 @@ recordBackup.enabled = true;
 async function backupBefore(opName) {
   const res = await recordBackup(opName + "前", "auto");
   if (res && res.ok) return true;
+  // 用户主动取消「清理旧快照」：本次操作未执行，给出明确提示（不是异常）
+  if (res && res.cancelled) {
+    alert(`「${opName}」已取消。\n\n你选择了不清理旧快照，本次备份与操作都没有执行，收藏夹保持不变。`);
+    return false;
+  }
   // 备份失败：区分原因给提示
   let reason = "";
   if (res && res.error) {
@@ -1644,6 +1689,7 @@ function buildBookmarkItem(bm, path = "") {
    删除确认弹窗：二次确认后才删除并调用 save()
    ============================================================ */
 let pendingConfirm = null;
+let pendingCancel = null;   // 取消回调（供 Promise 版确认框使用）
 
 /** 单个删除的「首次确认」是否已展示过（持久化）。
  *  v4.9.20 修正：降频的是删除确认框本身——首次弹确认框，之后单个删除直接执行；
@@ -1656,20 +1702,34 @@ function markDeleteTipShown() {
   try { localStorage.setItem(DELETE_TIP_SHOWN_KEY, "1"); } catch (e) { /* 存储不可用时退化为每次确认，可接受 */ }
 }
 
-/** 通用确认弹窗：删除收藏 / 删除文件夹共用 */
-function showConfirm({ title, bodyHtml, confirmText = "确认", danger = true, onConfirm }) {
+/** 通用确认弹窗：删除收藏 / 删除文件夹 / 裁剪备份确认共用 */
+function showConfirm({ title, bodyHtml, confirmText = "确认", danger = true, onConfirm, onCancel }) {
   $("#modalTitle").textContent = title;
   $("#modalBody").innerHTML = bodyHtml;
   const btn = $("#modalConfirm");
   btn.textContent = confirmText;
   btn.className = "modal-btn " + (danger ? "danger" : "primary");
-  pendingConfirm = onConfirm;
+  pendingConfirm = onConfirm || null;
+  pendingCancel = onCancel || null;
   $("#confirmModal").classList.add("show");
 }
 
 function closeConfirm() {
   $("#confirmModal").classList.remove("show");
   pendingConfirm = null;
+  pendingCancel = null;
+}
+
+/** Promise 版确认框：确定 resolve(true)，取消/遮罩/Esc resolve(false)。
+ *  与 showConfirm 共用同一个 modal，调用方需确保同一时刻只弹一个。 */
+function askConfirm(opts) {
+  return new Promise(resolve => {
+    showConfirm({
+      ...opts,
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false)
+    });
+  });
 }
 
 /** 删除单个收藏：先备份，备份失败则取消操作；首次弹确认框（说明后续不再确认），之后直接删除。 */
@@ -1695,8 +1755,8 @@ async function showDeleteConfirm(bm) {
   });
 }
 
-// 取消：关闭弹窗，不删除
-$("#modalCancel").addEventListener("click", closeConfirm);
+// 取消：关闭弹窗，并触发取消回调（若有）
+$("#modalCancel").addEventListener("click", cancelConfirm);
 
 // 确认：执行当前挂起的操作
 $("#modalConfirm").addEventListener("click", () => {
@@ -1705,15 +1765,22 @@ $("#modalConfirm").addEventListener("click", () => {
   if (fn) fn();
 });
 
-// 点击遮罩空白处 = 取消
+// 点击遮罩空白处 = 取消（同样触发取消回调）
 $("#confirmModal").addEventListener("click", (e) => {
-  if (e.target === $("#confirmModal")) closeConfirm();
+  if (e.target === $("#confirmModal")) cancelConfirm();
 });
 
 // Esc 取消确认弹窗
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && $("#confirmModal").classList.contains("show")) closeConfirm();
+  if (e.key === "Escape" && $("#confirmModal").classList.contains("show")) cancelConfirm();
 });
+
+// 统一取消：关闭并触发取消回调（避免三处重复代码）
+function cancelConfirm() {
+  const cancel = pendingCancel;
+  closeConfirm();
+  if (cancel) cancel();
+}
 
 /* ============================================================
    行内编辑：单击名称/链接 → input → Enter保存 / blur自动保存 / Esc取消
