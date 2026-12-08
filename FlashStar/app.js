@@ -910,6 +910,13 @@ async function recordBackup(label, kind) {
 }
 recordBackup.enabled = true;
 
+/** 操作前备份：在改动数据「之前」抓取当前完整快照，回退到它即可撤销本次操作。
+ *  recordBackup 内的 snapshotNow() 在首个 await 之前同步执行，故已抓取的快照不受后续数据修改影响。
+ *  删除类操作由 deleteRecoverTip() 负责删除前备份（含失败原因提示），无需重复调用。 */
+function backupBefore(opName) {
+  recordBackup(opName + "前", "auto");
+}
+
 /** 回退到指定快照：恢复数据 → 真正写回浏览器（差异同步） */
 async function restoreBackup(id) {
   let rec;
@@ -967,10 +974,8 @@ async function renderBackupPanel() {
 }
 
 /** 保存当前数据到本机浏览器；失败不打断操作，只在顶部提示 */
-function save(opLabel) {
+function save() {
   normalizeOrder(); // 任何数据变更后保存前，先保证混合顺序表与数据一致
-  // 按操作类型给自动快照打标签，备份面板里可直接看出每次改动是什么，便于选对回退点
-  recordBackup(opLabel || "改动后自动快照", "auto");
   // 扩展环境：所有改动自动差异同步到浏览器收藏夹（串行执行，避免竞态）
   if (BM) {
     // 浏览器暂不支持写入：只存页面本地，避免报错
@@ -1621,7 +1626,7 @@ function markDeleteTipShown() {
  *  - 备份成功 → 告知可回退到删除前的状态；
  *  - 备份失败 → 说明原因并建议先导出 HTML，任何场景都返回失败提示。 */
 async function deleteRecoverTip(opName = "删除") {
-  const label = opName + "前备份";
+  const label = opName + "前";
   const res = await recordBackup(label, "auto");
   if (res && res.ok) {
     return "已自动备份当前状态，删除后可在「备份/回退」中回退到删除前的状态。";
@@ -1662,7 +1667,7 @@ async function showDeleteConfirm(bm) {
     data.bookmarks = data.bookmarks.filter(b => b.id !== bm.id);
     renderBookmarks();
     renderTree();
-    save("删除收藏后");
+    save();
     if (recoverTip.indexOf("备份失败") >= 0) setSaveState("已删除 · 但备份失败，本次无法回退", "error");
   };
   if (isDeleteTipShown()) { doDelete(); return; } // 后续：不再弹确认框，直接删除
@@ -1752,6 +1757,7 @@ function startInlineEdit(el, field, bm) {
           // 清空 → 当取消处理，保留原值
           el.textContent = original;
         } else if (val !== original) {
+          backupBefore(field === "url" ? "修改链接" : "重命名收藏");
           if (field === "url") {
             // 图标映射跟随 URL 迁移，避免改链接后图标丢失
             if (iconMap[original]) { iconMap[val] = iconMap[original]; delete iconMap[original]; }
@@ -1761,7 +1767,7 @@ function startInlineEdit(el, field, bm) {
             bm.name = val;
           }
           el.textContent = val;     // ★ 直接写回被编辑的那个元素
-          save(field === "url" ? "修改链接后" : "重命名收藏后");
+          save();
         }
       }
     } finally {
@@ -1871,10 +1877,11 @@ function moveBookmarkTo(bmId, targetId) {
   targetId = effectiveTargetId(targetId);
   const bm = data.bookmarks.find(b => b.id === bmId);
   if (!bm) return false;
+  backupBefore("移动收藏");
   bm.folderId = targetId;
   renderTree();
   renderBookmarks();
-  save("移动收藏后");
+  save();
   return true;
 }
 
@@ -1893,12 +1900,13 @@ function moveFolderTo(folderId, targetId) {
   const targetList = targetHit ? (targetHit.folder.children || (targetHit.folder.children = [])) : data.folders;
   const idx = sourceList.findIndex(f => f.id === folderId);
   if (idx < 0) return false;
+  backupBefore("移动文件夹");
 
   const [folder] = sourceList.splice(idx, 1);
   targetList.push(folder);
   renderTree();
   renderBookmarks();
-  save("移动文件夹后");
+  save();
   return true;
 }
 
@@ -1924,6 +1932,7 @@ function reorderFolder(folderId, targetId, before) {
 
   const srcIdx = sourceList.findIndex(f => f.id === folderId);
   if (srcIdx < 0) return false;
+  backupBefore("文件夹排序");
   const [folder] = sourceList.splice(srcIdx, 1);
 
   if (targetId === null) {
@@ -1936,7 +1945,7 @@ function reorderFolder(folderId, targetId, before) {
 
   renderTree();
   renderBookmarks();
-  save("文件夹排序后");
+  save();
   setSaveState("已调整文件夹排序", "ok");
   return true;
 }
@@ -1947,6 +1956,7 @@ function reorderInList(dragId, dragType, targetId, before) {
   const parentId = currentFolderId;
   const parentHit = parentId === null ? null : findFolder(parentId);
   if (parentId !== null && !parentHit) return false;
+  backupBefore("卡片排序");
 
   // ① 若拖拽项不在当前目录，先移入当前目录
   if (dragType === "folder") {
@@ -1973,7 +1983,7 @@ function reorderInList(dragId, dragType, targetId, before) {
   normalizeOrder();
   renderTree();
   renderBookmarks();
-  save("卡片排序后");
+  save();
   setSaveState("已调整排列顺序", "ok");
   return true;
 }
@@ -1985,6 +1995,7 @@ function performDrop(targetId) {
   let ok = false;
 
   if (dragBatch && dragBatch.length > 1) {
+    backupBefore("拖拽批量移动");
     dragBatch.forEach(key => {
       const split = key.indexOf(":");
       const type = key.slice(0, split), id = key.slice(split + 1);
@@ -1999,7 +2010,7 @@ function performDrop(targetId) {
       clearSelection();
       renderTree();
       selectFolder(currentFolderId);
-      save("拖拽批量移动后");
+      save();
       setSaveState(`已移动 ${dragBatch.length} 项`, "ok");
     }
   } else {
@@ -2480,12 +2491,13 @@ $("#importFile").addEventListener("change", (e) => {
     if (IS_EXTENSION && detectTopMobile(reader.result) && !importRootFolder("mobile")) {
       mobileFallbackType = await askMobileFallback();
     }
+    backupBefore("导入收藏");
     const result = importBookmarks(reader.result, mobileFallbackType);
     normalizeOrder(); // 新内容已追加到各目录 children 末尾，这里补齐混合顺序表
     renderTree();
     clearSelection();
     selectFolder(currentFolderId);
-    save("导入收藏后");
+    save();
     if (result.folders || result.bookmarks) {
       const dup = result.skipped ? `，跳过 ${result.skipped} 条重复链接` : "";
       alert(`导入完成：新增 ${result.bookmarks} 条收藏、${result.folders} 个文件夹${dup}`);
@@ -2715,11 +2727,12 @@ function confirmAddBookmark() {
   if (!name) { alert("请输入收藏名称"); return; }
   if (!url) { alert("请输入链接 URL"); return; }
   const ids = collectAllIds();
+  backupBefore("新增收藏");
   data.bookmarks.push({ id: genId(ids, "bm"), name, url, folderId: effectiveTargetId(currentFolderId) });
   $("#addModal").classList.remove("show");
   renderTree();
   renderBookmarks();
-  save("新增收藏后");
+  save();
 }
 
 $("#btnAdd").addEventListener("click", showAddModal);
@@ -2796,7 +2809,7 @@ async function confirmDeleteFolder(id) {
       renderTree();
       if (currentFolderId === null) selectFolder(null); // 当前目录被删则回到根目录
       else renderBookmarks();
-      save("删除文件夹后");
+      save();
     }
   });
 }
@@ -2845,8 +2858,9 @@ function startFolderRename(folderId, area = "tree") {
     input.remove();
     targetEl.style.display = "";
     if (commit && val && val !== original) {
+      backupBefore("重命名文件夹");
       hit.folder.name = val;
-      save("重命名文件夹后");
+      save();
       renderTree();          // 刷新左侧名称（展开状态会被保留）
       renderBookmarks();     // 刷新右侧文件夹卡片名称
       if (currentFolderId === folderId) $("#currentFolderName").textContent = val;
@@ -2883,8 +2897,9 @@ function addFolderAtTop(parentId, area = "card") {
   const parentHit = findFolder(parentId);
   const siblings = parentHit ? parentHit.folder.children : data.folders;
   const folder = { id: genId(collectAllIds(), "folder"), name: "新建文件夹", children: [] };
+  backupBefore("新建文件夹");
   siblings.unshift(folder);
-  save("新建文件夹后"); // 先落盘占位；命名完成后再保存一次
+  save(); // 先落盘占位；命名完成后再保存一次
 
   renderTree();
   if (parentHit) {
@@ -3021,6 +3036,7 @@ function confirmNewFolder() {
   }
 
   const folder = { id: genId(collectAllIds(), "folder"), name, children: [] };
+  backupBefore("新建文件夹");
   if (parentHit) parentHit.folder.children.push(folder);
   else data.folders.push(folder);
 
@@ -3032,7 +3048,7 @@ function confirmNewFolder() {
     if (parentNode) parentNode.classList.add("expanded");
   }
   selectFolder(folder.id);
-  save("新建文件夹后");
+  save();
 }
 
 $("#btnNewFolder").addEventListener("click", showNewFolderModal);
@@ -3178,6 +3194,7 @@ $("#moveModal").addEventListener("click", (e) => {
 $("#moveConfirm").addEventListener("click", () => {
   const targetId = moveTargetId;
   let moved = 0, skipped = 0;
+  backupBefore("批量移动");
   selectedKeys.forEach(key => {
     const split = key.indexOf(":");
     const type = key.slice(0, split), id = key.slice(split + 1);
@@ -3194,7 +3211,7 @@ $("#moveConfirm").addEventListener("click", () => {
   clearSelection();
   renderTree();
   selectFolder(currentFolderId);
-  save("批量移动后");
+  save();
   if (moved) setSaveState(`已移动 ${moved} 项${skipped ? `，跳过 ${skipped} 项` : ""}`, "ok");
 });
 
@@ -3227,7 +3244,7 @@ $("#btnBatchDelete").addEventListener("click", async () => {
       clearSelection();
       renderTree();
       selectFolder(currentFolderId);
-      save("批量删除后");
+      save();
     }
   });
 });
@@ -3360,6 +3377,6 @@ async function init() {
   // 渲染完成后才显示收藏卡片区；搜索/标题/列数等固定功能区始终可见，刷新时不会白一片
   document.querySelectorAll(".content-booting").forEach(el => el.classList.remove("content-booting"));
 
-  if (!BM && !restored) save("页面初始化后");
+  if (!BM && !restored) save();
 }
 init();
