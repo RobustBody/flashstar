@@ -881,9 +881,10 @@ function backupCount(snap) {
   walk(snap.folders);
   return { folders, bookmarks };
 }
-/** 记录一条快照（label 为操作描述）。失败不打断主流程。 */
+/** 记录一条快照（label 为操作描述）。失败不打断主流程。
+ *  返回 { ok, error } 供调用方判断备份是否成功（如删除确认提示）。 */
 async function recordBackup(label, kind) {
-  if (!recordBackup.enabled) return;
+  if (!recordBackup.enabled) return { ok: false, error: new Error("备份功能当前不可用") };
   try {
     const snap = snapshotNow();
     const counted = backupCount(snap);
@@ -900,9 +901,11 @@ async function recordBackup(label, kind) {
     };
     await backupAdd(rec);
     await backupTrim();
+    return { ok: true };
   } catch (e) {
     console.warn("[backup] 记录快照失败", e);
     setSaveState("备份失败（回退不可用）：" + (e && e.message ? e.message : "本地存储不可用"), "error");
+    return { ok: false, error: e };
   }
 }
 recordBackup.enabled = true;
@@ -1601,6 +1604,29 @@ function buildBookmarkItem(bm, path = "") {
    ============================================================ */
 let pendingConfirm = null;
 
+/** 删除前的恢复提示：在删除发生「之前」主动存一条当前状态快照，按结果动态提示。
+ *  关键：save() 里的快照是删除后的状态，救不回被删项；只有删除前这条才能回退恢复。
+ *  - 备份成功 → 告知可回退到此前的状态；
+ *  - 备份失败 → 说明失败原因，并建议先把收藏导出为 HTML 存到本地再删。
+ *  返回提示 HTML 片段。 */
+async function deleteRecoverTip() {
+  const label = "删除前备份";
+  const res = await recordBackup(label, "auto");
+  if (res && res.ok) {
+    return "已自动备份当前状态，删除后可在「备份/回退」中回退到删除前的状态。";
+  }
+  // 备份失败：区分原因给提示
+  let reason = "";
+  if (res && res.error) {
+    const n = (res.error && res.error.name) || "";
+    const m = (res.error && res.error.message) || "";
+    if (/QuotaExceeded/i.test(n + m)) reason = "本机存储空间不足";
+    else if (n || m) reason = n + (m ? "：" + m : "");
+  }
+  const reasonText = reason ? `（原因：${escHtml(reason)}）` : "";
+  return `删除前自动备份失败${reasonText}，删除后将无法回退。建议先点「导出」把收藏保存为 HTML 文件到本地，再执行删除。`;
+}
+
 /** 通用确认弹窗：删除收藏 / 删除文件夹共用 */
 function showConfirm({ title, bodyHtml, confirmText = "确认", danger = true, onConfirm }) {
   $("#modalTitle").textContent = title;
@@ -1617,10 +1643,11 @@ function closeConfirm() {
   pendingConfirm = null;
 }
 
-function showDeleteConfirm(bm) {
+async function showDeleteConfirm(bm) {
+  const recoverTip = await deleteRecoverTip();
   showConfirm({
     title: "删除收藏",
-    bodyHtml: `确定要删除收藏「<b>${escHtml(bm.name)}</b>」吗？<br>删除后将不再显示该链接，此操作不可撤销。`,
+    bodyHtml: `确定要删除收藏「<b>${escHtml(bm.name)}</b>」吗？<br>删除后将不再显示该链接。<br>${recoverTip}`,
     confirmText: "确认删除",
     onConfirm: () => {
       data.bookmarks = data.bookmarks.filter(b => b.id !== bm.id);
@@ -2719,7 +2746,7 @@ function removeFolderFromList(list, id) {
 }
 
 /** 删除文件夹（含子文件夹与其中的收藏），二次确认 */
-function confirmDeleteFolder(id) {
+async function confirmDeleteFolder(id) {
   const hit = findFolder(id);
   if (!hit) return;
   if (hit.folder.virtualRoot) {
@@ -2735,10 +2762,11 @@ function confirmDeleteFolder(id) {
   const ids = collectFolderTreeIds(id);
   const bmCount = data.bookmarks.filter(b => ids.includes(b.folderId)).length;
   const subCount = ids.length - 1;
+  const recoverTip = await deleteRecoverTip();
   showConfirm({
     title: "删除文件夹",
     bodyHtml: `确定要删除文件夹「<b>${escHtml(hit.folder.name)}</b>」吗？<br>` +
-      `其中的 <b>${subCount}</b> 个子文件夹和 <b>${bmCount}</b> 条收藏将一并删除，此操作不可撤销。`,
+      `其中的 <b>${subCount}</b> 个子文件夹和 <b>${bmCount}</b> 条收藏将一并删除。<br>${recoverTip}`,
     confirmText: "确认删除",
     onConfirm: () => {
       removeFolderFromList(data.folders, id);
@@ -3150,7 +3178,7 @@ $("#moveConfirm").addEventListener("click", () => {
 });
 
 /** 批量删除：文件夹级联删除、收藏一并移除 */
-$("#btnBatchDelete").addEventListener("click", () => {
+$("#btnBatchDelete").addEventListener("click", async () => {
   if (!selectedKeys.size) { alert("请先勾选要删除的收藏或文件夹"); return; }
   const bmIds = [], folderIds = [];
   selectedKeys.forEach(key => {
@@ -3162,12 +3190,13 @@ $("#btnBatchDelete").addEventListener("click", () => {
   folderIds.forEach(id => collectFolderTreeIds(id).forEach(x => allFolderIds.add(x)));
   const extraBmCount = data.bookmarks.filter(b =>
     !bmIds.includes(b.id) && allFolderIds.has(b.folderId)).length;
+  const recoverTip = await deleteRecoverTip();
 
   showConfirm({
     title: "批量删除",
     bodyHtml: `确定删除选中的 <b>${bmIds.length}</b> 条收藏、<b>${folderIds.length}</b> 个文件夹吗？` +
       (extraBmCount ? `<br>文件夹内另有 <b>${extraBmCount}</b> 条收藏会一并删除。` : "") +
-      `<br>此操作不可撤销。`,
+      `<br>${recoverTip}`,
     confirmText: "确认删除",
     onConfirm: () => {
       folderIds.forEach(id => removeFolderFromList(data.folders, id));
