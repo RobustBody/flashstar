@@ -8,7 +8,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.31</title>
+<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.32</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -17,7 +17,7 @@
   <!-- ================= 顶部 ================= -->
   <header class="app-header">
     <span class="app-title"><span class="app-logo"><img src="icon128.png" alt=""></span><span class="app-title-text"><span class="app-title-main">FlashStar·闪电星</span><span class="app-title-sub">-浏览器收藏夹整理工具</span></span></span>
-    <span class="badge">v4.9.31</span>
+    <span class="badge">v4.9.32</span>
     <span class="save-state" id="saveState"></span>
     <div class="header-actions">
       <button class="header-btn primary" id="btnAdd" title="添加收藏到当前文件夹">＋ 添加收藏</button>
@@ -106,17 +106,25 @@
 
   <!-- ================= 底部 ================= -->
   <footer class="app-footer">
-    <span><span class="key-hint">单击名称/链接</span> 行内编辑</span>
-    <span><span class="key-hint">Enter</span> 保存并退出编辑</span>
-    <span><span class="key-hint">Esc</span> 取消</span>
-    <span><span class="key-hint">拖拽条目/文件夹</span> 到行中间移入，拖到上/下边缘排序</span>
-    <span><span class="key-hint">多选后拖拽</span> 可整组移动所有勾选项</span>
-    <span><span class="key-hint">右键空白处</span> 快速添加文件夹</span>
-    <span><span class="key-hint">右键文件夹</span> 编辑 / 删除 / 添加</span>
-    <span><span class="key-hint">双击卡片空白处</span> 新标签页打开链接</span>
-    <span><span class="key-hint">多选</span> 批量移动 / 删除 / 全选</span>
-    <span><span class="key-hint">Shift + 勾选</span> 连续选中一段（从上一个勾选项到当前项）</span>
-    <span><span class="key-hint">自动保存</span> 改动实时存入本机浏览器</span>
+    <span class="h-group">
+      <span><span class="key-hint">单击名称</span> 改名</span>
+      <span><span class="key-hint">Enter</span> 保存</span>
+      <span><span class="key-hint">Esc</span> 取消</span>
+    </span>
+    <span class="h-group">
+      <span><span class="key-hint">拖拽</span> 移入 / 排序</span>
+      <span><span class="key-hint">多选后拖拽</span> 整组移动</span>
+    </span>
+    <span class="h-group">
+      <span><span class="key-hint">右键空白</span> 新建文件夹</span>
+      <span><span class="key-hint">右键文件夹</span> 编辑 / 删除 / 添加</span>
+      <span><span class="key-hint">双击卡片</span> 新标签打开</span>
+    </span>
+    <span class="h-group">
+      <span><span class="key-hint">勾选</span> 批量操作</span>
+      <span><span class="key-hint">Shift + 勾选</span> 连选一段</span>
+    </span>
+    <span class="footer-note">所有改动自动保存到本机浏览器</span>
   </footer>
 
   <!-- ================= 删除确认弹窗 ================= -->
