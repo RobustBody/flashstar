@@ -543,6 +543,21 @@ body {
   margin-top: -4px; margin-bottom: 14px;
 }
 .modal-tip b { color: var(--text); font-weight: 600; }
+/* 设置弹窗底部：操作速查（原生 details 折叠，默认收起不占空间） */
+.usage-cheatsheet {
+  margin-top: 16px; padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.usage-cheatsheet summary {
+  font-size: 12px; color: var(--primary);
+  cursor: pointer; user-select: none;
+}
+.usage-cheatsheet summary:hover { text-decoration: underline; }
+.usage-list {
+  margin-top: 10px;
+  display: flex; flex-direction: column; gap: 7px;
+  font-size: 12px; color: var(--muted); line-height: 1.7;
+}
 
 /* ---------- 新增：根目录行 / 文件夹卡片 / 右键菜单 / 危险按钮 ---------- */
 .root-row { border-bottom: 1px dashed var(--border); border-radius: 6px 6px 0 0; margin-bottom: 4px; }
