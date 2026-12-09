@@ -631,6 +631,14 @@ body {
 /* display:inline-flex 会覆盖浏览器默认的 [hidden]{display:none}，需显式声明 */
 .search-clear[hidden] { display: none; }
 .search-clear:hover { color: var(--danger); }
+/* 实时搜索开关：位于搜索框右侧，默认不启用 */
+.realtime-toggle {
+  display: flex; align-items: center; gap: 5px;
+  flex: 0 0 auto;
+  font-size: 12px; color: var(--muted);
+  cursor: pointer; user-select: none; white-space: nowrap;
+}
+#realtimeSearch { width: 14px; height: 14px; accent-color: var(--primary); cursor: pointer; }
 .multi-toggle {
   display: flex; align-items: center; gap: 5px;
   font-size: 12px; color: var(--muted);
