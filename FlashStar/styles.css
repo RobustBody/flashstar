@@ -588,10 +588,15 @@ body {
 /* ---------- 当前目录标题行：批量操作 / 多选 / 全选 ---------- */
 .head-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
-/* 当前目录标题行中间：搜索框 */
-.head-search {
-  flex: 1 1 auto; min-width: 160px; max-width: 480px;
+/* 当前目录标题行中间：搜索框 + 实时搜索开关（整组居中，开关紧挨搜索框右侧） */
+.head-search-group {
+  flex: 1 1 auto; min-width: 0; max-width: 560px;
   margin: 0 auto;
+  display: flex; align-items: center; gap: 8px;
+}
+.head-search {
+  flex: 1 1 auto; min-width: 160px;
+  margin: 0;
   display: flex; align-items: center; gap: 7px;
   border: 1px solid var(--border);
   border-radius: 7px;

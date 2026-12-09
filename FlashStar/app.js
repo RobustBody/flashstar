@@ -2364,6 +2364,27 @@ sidebarEl.addEventListener("mouseleave", () => {
 /* ============================================================
    当前目录搜索：名称 / URL / 文件夹名称（含子目录）
    ============================================================ */
+// 「实时搜索」开关状态：与设置里的复选框一样存 localStorage（"1"/"0"），无记录默认不启用
+const SETTING_REALTIME_SEARCH_KEY = "bookmarkManager:realtimeSearch";
+
+function readRealtimeSearch() {
+  try {
+    return localStorage.getItem(SETTING_REALTIME_SEARCH_KEY) === "1";
+  } catch (e) { return false; }
+}
+
+function writeRealtimeSearch(val) {
+  try {
+    localStorage.setItem(SETTING_REALTIME_SEARCH_KEY, val ? "1" : "0");
+  } catch (e) { /* 忽略 */ }
+}
+
+// 打开页面时回填上次状态；勾选状态变化即时保存（关闭插件再打开仍记住）
+$("#realtimeSearch").checked = readRealtimeSearch();
+$("#realtimeSearch").addEventListener("change", (e) => {
+  writeRealtimeSearch(e.target.checked);
+});
+
 // 拖拽收藏时 dragstart 写入了 text/plain；若松手在搜索框上，部分内核会把该文本
 // drop 进输入框并触发 input，误以为在搜索。这里阻止搜索框接收任何拖拽落入。
 $("#searchInput").addEventListener("dragover", (e) => { e.preventDefault(); });

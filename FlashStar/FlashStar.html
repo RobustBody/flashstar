@@ -8,7 +8,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.39</title>
+<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.40</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -17,7 +17,7 @@
   <!-- ================= 顶部 ================= -->
   <header class="app-header">
     <span class="app-title"><span class="app-logo"><img src="icon128.png" alt=""></span><span class="app-title-text"><span class="app-title-main">FlashStar·闪电星</span><span class="app-title-sub">-浏览器收藏夹整理工具</span></span></span>
-    <span class="badge">v4.9.39</span>
+    <span class="badge">v4.9.40</span>
     <span class="save-state" id="saveState"></span>
     <div class="header-actions">
       <button class="header-btn primary" id="btnAdd" title="添加收藏到当前文件夹">＋ 添加收藏</button>
@@ -64,14 +64,16 @@
       <div class="content-head">
         <div class="head-title-row">
           <h2 id="currentFolderName">收藏夹栏</h2>
-          <div class="head-search" title="搜索当前目录下的收藏名称、URL 与文件夹名称">
+          <div class="head-search-group">
+            <div class="head-search" title="搜索当前目录下的收藏名称、URL 与文件夹名称">
             <span class="search-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><defs><linearGradient id="bmSrch" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8ec9ff"/><stop offset="1" stop-color="#4a9df0"/></linearGradient></defs><circle cx="10.5" cy="10.5" r="6.3" fill="none" stroke="url(#bmSrch)" stroke-width="2.4"/><circle cx="10.5" cy="10.5" r="6.3" fill="none" stroke="#2f6db5" stroke-width="3.8" opacity="0.25"/><path d="M15.6 15.6 21 21" stroke="#5a6b7d" stroke-width="3.6" stroke-linecap="round"/><path d="M15.6 15.6 20.4 20.4" stroke="#8a97a5" stroke-width="2" stroke-linecap="round"/></svg></span>
             <input type="text" id="searchInput" placeholder="搜索当前目录：名称 / URL / 文件夹" autocomplete="off">
             <button class="search-clear" id="searchClear" hidden title="清除搜索" aria-label="清除搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>
+            </div>
+            <label class="realtime-toggle" title="勾选后输入即搜索；不勾选时输入不搜索，按回车才搜索">
+              <input type="checkbox" id="realtimeSearch"> 实时搜索
+            </label>
           </div>
-          <label class="realtime-toggle" title="勾选后输入即搜索；不勾选时输入不搜索，按回车才搜索">
-            <input type="checkbox" id="realtimeSearch"> 实时搜索
-          </label>
           <div class="head-actions">
             <button class="btn-mini primary" id="btnBatchMove" hidden title="将勾选项移动到其他文件夹">移动到…</button>
             <button class="btn-mini danger" id="btnBatchDelete" hidden title="删除勾选的收藏和文件夹">删除选中</button>
