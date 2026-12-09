@@ -8,7 +8,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.37</title>
+<title>FlashStar·闪电星 - 浏览器收藏夹整理工具 v4.9.38</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -17,7 +17,7 @@
   <!-- ================= 顶部 ================= -->
   <header class="app-header">
     <span class="app-title"><span class="app-logo"><img src="icon128.png" alt=""></span><span class="app-title-text"><span class="app-title-main">FlashStar·闪电星</span><span class="app-title-sub">-浏览器收藏夹整理工具</span></span></span>
-    <span class="badge">v4.9.37</span>
+    <span class="badge">v4.9.38</span>
     <span class="save-state" id="saveState"></span>
     <div class="header-actions">
       <button class="header-btn primary" id="btnAdd" title="添加收藏到当前文件夹">＋ 添加收藏</button>
@@ -105,7 +105,7 @@
   </main>
 
   <!-- ================= 底部 ================= -->
-  <footer class="app-footer">
+  <footer class="app-footer" id="tipsFooter">
     <span class="h-group">
       <span><span class="key-hint">单击名称或链接</span> 直接修改</span>
       <span><span class="key-hint">Enter</span> 保存</span>
@@ -126,6 +126,7 @@
       <span><span class="key-hint">shift+勾选</span> 连续选中/取消连续选中</span>
     </span>
     <span class="footer-note">改动实时存入本机浏览器</span>
+    <button class="footer-hide-btn" id="footerHideBtn" title="隐藏底部操作提示">×</button>
   </footer>
 
   <!-- ================= 删除确认弹窗 ================= -->
@@ -224,6 +225,13 @@
           </span>
         </label>
         <div class="modal-tip">仅在上述无法同步的浏览器中勾选；能正常同步的浏览器保持关闭即可，避免每次导出都多开一个标签页。</div>
+        <label class="setting-item">
+          <input type="checkbox" id="settingFooterAlways">
+          <span class="setting-text-wrap">
+            <span class="setting-text">底部操作提示常显示</span>
+            <span class="setting-sub">勾选后底部操作提示始终显示；取消勾选则不显示。也可直接点提示最右侧「×」隐藏。</span>
+          </span>
+        </label>
       </div>
       <div class="modal-actions">
         <button class="modal-btn" id="settingsClose">关闭</button>

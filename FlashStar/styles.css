@@ -374,11 +374,24 @@ body {
   display: flex; align-items: center; justify-content: center;
   flex-wrap: wrap; align-content: center;   /* 放不下时整组换行，多行垂直居中 */
   gap: 3px 14px;                            /* 行间距压到 3px，列间距 14px 不变 */
-  padding: 3px 16px;                        /* 上下留白压到 3px，左右不变 */
+  padding: 3px 40px 3px 16px;               /* 右侧留位给隐藏按钮 */
   background: var(--panel);
   border-top: 1px solid var(--border);
   font-size: 12px; color: var(--muted);
+  position: relative;
 }
+/* 隐藏属性：整行提示直接隐藏（覆盖 display:flex） */
+.app-footer[hidden] { display: none; }
+/* 隐藏按钮：提示最右侧的「×」 */
+.footer-hide-btn {
+  position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+  width: 20px; height: 20px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); background: var(--panel);
+  border-radius: 5px; font-size: 14px; line-height: 1;
+  color: var(--muted); cursor: pointer; transition: all 0.15s;
+}
+.footer-hide-btn:hover { border-color: var(--primary); color: var(--primary); }
 /* 每个逻辑分组作为一个淡色胶囊，整体不拆行；组内各条横向排列 */
 .h-group {
   display: inline-flex; align-items: center; gap: 6px 14px;
