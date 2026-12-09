@@ -645,11 +645,12 @@ function onItemCheckClick(check, e) {
 /* ---------- 工具函数 ---------- */
 const $ = (sel) => document.querySelector(sel);
 
-/** HTML 文本转义（用于弹窗里拼接用户数据） */
+/** HTML 文本转义（用于弹窗里拼接用户数据）：& < > " ' ` 全覆盖，& 必须最先替换 */
 function escHtml(s) {
   return String(s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;").replace(/`/g, "&#96;");
 }
 
 /** 根据 folderId 在树中查找文件夹对象，返回 { folder, path } 或 null */
@@ -1074,7 +1075,7 @@ async function renderBackupPanel() {
   try { rows = await backupList(); }
   catch (e) { list.innerHTML = '<div class="backup-empty">读取备份失败：' + (e && e.message ? e.message : "未知错误") + '</div>'; return; }
   if (!rows || !rows.length) { list.innerHTML = '<div class="backup-empty">暂无备份记录</div>'; return; }
-  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/`/g, "&#96;");
   list.innerHTML = rows.map((r, i) => {
     const d = new Date(r.at);
     const time = isNaN(d.getTime()) ? "未知时间" : d.toLocaleString("zh-CN", { hour12: false });
@@ -2662,7 +2663,8 @@ $("#importFile").addEventListener("change", (e) => {
 function buildExportHtml() {
   const esc = (s) => String(s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;").replace(/`/g, "&#96;");
   const ts = Math.floor(Date.now() / 1000);
   const iconAttr = (b) => b.icon ? ` ICON="${esc(b.icon)}"` : "";
 
