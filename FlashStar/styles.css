@@ -370,17 +370,39 @@ body {
 
 /* ---------- 底部 ---------- */
 .app-footer {
-  min-height: 40px; flex: 0 0 auto;
+  min-height: 44px; flex: 0 0 auto;
   display: flex; align-items: center; justify-content: center;
-  flex-wrap: wrap; align-content: center;   /* 放不下时整项换行，多行垂直居中 */
-  gap: 6px 20px;                            /* 行间距 6px，列间距 20px */
-  padding: 6px 12px;
+  flex-wrap: wrap; align-content: center;   /* 放不下时整组换行，多行垂直居中 */
+  gap: 8px 14px;                            /* 行间距 8px，列间距 14px */
+  padding: 8px 16px;
   background: var(--panel);
   border-top: 1px solid var(--border);
   font-size: 12px; color: var(--muted);
 }
-.app-footer > span { white-space: nowrap; flex: 0 0 auto; } /* 每项作为整体，不拆行 */
-.key-hint { border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; }
+/* 每个逻辑分组作为一个淡色胶囊，整体不拆行；组内各条横向排列 */
+.h-group {
+  display: inline-flex; align-items: center; gap: 6px 14px;
+  white-space: nowrap; flex: 0 0 auto;
+  padding: 4px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+/* 最后一行独立的存储说明 */
+.footer-note { white-space: nowrap; flex: 0 0 auto; color: var(--muted); font-size: 11px; }
+/* 键帽：浅灰底 + 描边 + 微阴影，像键盘按键 */
+.key-hint {
+  display: inline-block;
+  padding: 2px 7px;
+  border: 1px solid #d7dce4;
+  border-bottom-color: #c4cad4;
+  border-radius: 5px;
+  background: linear-gradient(#fbfcfd, #f1f3f7);
+  box-shadow: 0 1px 0 #d7dce4;
+  color: #5b6472;
+  font-size: 11px; font-weight: 600; line-height: 1.4;
+  white-space: nowrap;
+}
 
 /* ---------- 删除确认弹窗（与整体风格一致） ---------- */
 .modal-overlay {
