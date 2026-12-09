@@ -2760,6 +2760,7 @@ function writeSettingJumpImport(val) {
 // 打开设置弹窗：回填当前复选框状态
 $("#btnSettings").addEventListener("click", () => {
   $("#settingJumpImport").checked = readSettingJumpImport();
+  $("#settingFooterAlways").checked = readSettingFooterAlways();
   $("#settingsModal").classList.add("show");
 });
 
@@ -2770,6 +2771,47 @@ $("#settingJumpImport").addEventListener("change", (e) => {
 
 // 关闭设置弹窗
 $("#settingsClose").addEventListener("click", () => $("#settingsModal").classList.remove("show"));
+
+/* ============================================================
+   设置：底部操作提示是否常显示（默认常显示）
+   - 提示整行是一个 footer div，隐藏即给它加 hidden 属性
+   - 点最右侧「×」隐藏（取消常显示）；设置里勾选「常显示」则去掉 hidden
+   - 状态存 localStorage，写法与「导出后跳转」设置一致
+   ============================================================ */
+const SETTING_FOOTER_ALWAYS_KEY = "bookmarkManager:footerAlways";
+const tipsFooterEl = $("#tipsFooter");
+const footerHideBtn = $("#footerHideBtn");
+const settingFooterAlways = $("#settingFooterAlways");
+
+function readSettingFooterAlways() {
+  try {
+    const v = localStorage.getItem(SETTING_FOOTER_ALWAYS_KEY);
+    return v === null ? true : v === "1"; // 无记录=首次打开，默认常显示
+  } catch (e) { return true; }
+}
+
+function writeSettingFooterAlways(val) {
+  try {
+    localStorage.setItem(SETTING_FOOTER_ALWAYS_KEY, val ? "1" : "0");
+  } catch (e) { /* 忽略 */ }
+}
+
+// 应用状态：always=true 去掉 hidden 属性显示；false 加上 hidden 属性隐藏整行
+function applyFooterAlways(always) {
+  if (always) tipsFooterEl.removeAttribute("hidden");
+  else tipsFooterEl.setAttribute("hidden", "");
+  settingFooterAlways.checked = always;
+  writeSettingFooterAlways(always);
+}
+
+// 点最右侧「×」：隐藏整行（取消常显示）
+footerHideBtn.addEventListener("click", () => applyFooterAlways(false));
+
+// 设置里的常显示开关
+settingFooterAlways.addEventListener("change", (e) => applyFooterAlways(e.target.checked));
+
+// 初始化：按持久化状态套用（默认常显示）
+applyFooterAlways(readSettingFooterAlways());
 
 
 /* ============================================================
