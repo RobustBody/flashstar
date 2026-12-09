@@ -605,10 +605,42 @@ let gridCols = 4;             // 网格列数（行数不限制，全部渲染�
 let multiSelectMode = false;  // 多选模式
 let searchKeyword = "";       // 当前目录搜索关键词（名称 / URL / 文件夹名）
 const selectedKeys = new Set(); // 选中项：bm:<id> / folder:<id>
+let selectionAnchor = null;     // Shift 范围选择的锚点项 key（普通点击更新）
 
 /** 选中项 key */
 function itemKey(type, id) { return type + ":" + id; }
-function clearSelection() { selectedKeys.clear(); }
+function clearSelection() { selectedKeys.clear(); selectionAnchor = null; }
+
+/**
+ * 复选框点击统一处理（click 事件才带 shiftKey，change 事件不带）。
+ * - 普通点击：按当前勾选状态增删该项，并把它设为新锚点；
+ * - Shift 点击：若锚点有效，把锚点到当前项之间所有项设为当前勾选状态，锚点保持不变。
+ * @param {HTMLInputElement} check 复选框
+ * @param {MouseEvent} e click 事件
+ */
+function onItemCheckClick(check, e) {
+  e.stopPropagation();
+  const key = check.dataset.key;
+  if (e.shiftKey && selectionAnchor && selectionAnchor !== key) {
+    const keys = currentItems().map(it => itemKey(it.kind, it.data.id));
+    const a = keys.indexOf(selectionAnchor);
+    const b = keys.indexOf(key);
+    if (a >= 0 && b >= 0) {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      for (let i = lo; i <= hi; i++) {
+        if (check.checked) selectedKeys.add(keys[i]);
+        else selectedKeys.delete(keys[i]);
+      }
+      syncSelectionUI();
+      return;
+    }
+  }
+  // 普通点击（或锚点失效时降级）：按勾选状态处理，并更新锚点
+  if (check.checked) selectedKeys.add(key);
+  else selectedKeys.delete(key);
+  selectionAnchor = key;
+  syncSelectionUI();
+}
 
 /* ---------- 工具函数 ---------- */
 const $ = (sel) => document.querySelector(sel);
@@ -1534,12 +1566,7 @@ function buildFolderCard(folder, path = "") {
     check.className = "item-check";
     check.dataset.key = itemKey("folder", folder.id);
     check.checked = selectedKeys.has(check.dataset.key);
-    check.addEventListener("click", e => e.stopPropagation());
-    check.addEventListener("change", () => {
-      if (check.checked) selectedKeys.add(check.dataset.key);
-      else selectedKeys.delete(check.dataset.key);
-      syncSelectionUI();
-    });
+    check.addEventListener("click", e => onItemCheckClick(check, e));
     li.insertBefore(check, li.firstChild);
   }
 
@@ -1665,12 +1692,7 @@ function buildBookmarkItem(bm, path = "") {
     check.className = "item-check";
     check.dataset.key = itemKey("bm", bm.id);
     check.checked = selectedKeys.has(check.dataset.key);
-    check.addEventListener("click", e => e.stopPropagation());
-    check.addEventListener("change", () => {
-      if (check.checked) selectedKeys.add(check.dataset.key);
-      else selectedKeys.delete(check.dataset.key);
-      syncSelectionUI();
-    });
+    check.addEventListener("click", e => onItemCheckClick(check, e));
     li.insertBefore(check, li.firstChild);
   }
 
