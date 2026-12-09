@@ -370,13 +370,16 @@ body {
 
 /* ---------- 底部 ---------- */
 .app-footer {
-  height: 40px; flex: 0 0 40px;
+  min-height: 40px; flex: 0 0 auto;
   display: flex; align-items: center; justify-content: center;
-  gap: 20px;
+  flex-wrap: wrap; align-content: center;   /* 放不下时整项换行，多行垂直居中 */
+  gap: 6px 20px;                            /* 行间距 6px，列间距 20px */
+  padding: 6px 12px;
   background: var(--panel);
   border-top: 1px solid var(--border);
   font-size: 12px; color: var(--muted);
 }
+.app-footer > span { white-space: nowrap; flex: 0 0 auto; } /* 每项作为整体，不拆行 */
 .key-hint { border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; }
 
 /* ---------- 删除确认弹窗（与整体风格一致） ---------- */
