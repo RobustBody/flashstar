@@ -370,11 +370,11 @@ body {
 
 /* ---------- 底部 ---------- */
 .app-footer {
-  min-height: 44px; flex: 0 0 auto;
+  min-height: 0; flex: 0 0 auto;            /* 高度随内容自适应，不再有最小高度撑高 */
   display: flex; align-items: center; justify-content: center;
   flex-wrap: wrap; align-content: center;   /* 放不下时整组换行，多行垂直居中 */
-  gap: 8px 14px;                            /* 行间距 8px，列间距 14px */
-  padding: 8px 16px;
+  gap: 3px 14px;                            /* 行间距压到 3px，列间距 14px 不变 */
+  padding: 3px 16px;                        /* 上下留白压到 3px，左右不变 */
   background: var(--panel);
   border-top: 1px solid var(--border);
   font-size: 12px; color: var(--muted);
