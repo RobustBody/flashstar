@@ -2368,11 +2368,22 @@ sidebarEl.addEventListener("mouseleave", () => {
 // drop 进输入框并触发 input，误以为在搜索。这里阻止搜索框接收任何拖拽落入。
 $("#searchInput").addEventListener("dragover", (e) => { e.preventDefault(); });
 $("#searchInput").addEventListener("drop", (e) => { e.preventDefault(); });
-$("#searchInput").addEventListener("input", (e) => {
-  searchKeyword = e.target.value;
+// 真正执行搜索：把输入框当前值写进 searchKeyword 再渲染（避免输入过程中频繁重建列表）
+function commitSearch() {
+  searchKeyword = $("#searchInput").value;
   $("#searchClear").hidden = !searchKeyword;
   renderBookmarks();
+}
+// 输入事件：只更新清除按钮显隐；仅「实时搜索」勾选时才搜索（默认不勾选 → 输入不卡）
+$("#searchInput").addEventListener("input", (e) => {
+  $("#searchClear").hidden = !e.target.value;
+  if ($("#realtimeSearch").checked) commitSearch();
 });
+// 回车：无论是否实时搜索，都按当前输入执行一次搜索
+$("#searchInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); commitSearch(); }
+});
+// 清除按钮：清空并立即恢复未搜索状态
 $("#searchClear").addEventListener("click", () => {
   $("#searchInput").value = "";
   searchKeyword = "";
