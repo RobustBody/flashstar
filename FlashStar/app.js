@@ -2693,16 +2693,90 @@ $("#importFile").addEventListener("change", (e) => {
    ------------------------------------------------------------
    生成浏览器可直接导入的 HTML，通过 <a download> 触发下载。
    ============================================================ */
+/* ------------------------------------------------------------
+   导出图标：从浏览器 favicon 缓存抓取并内嵌为 base64（MV3 标准 /_favicon/ 端点）
+   - 只处理 http(s) 且当前无 icon 的条目（已有导入 ICON 的原样沿用）
+   - 浏览器对"无缓存站点"会返回统一的默认图，必须识别并跳过，否则没图标的条目
+     会被写成同一个假图标（实测用户文件 4480 条里有 603 条本就没有图标）
+   - 失败/不支持时降级为无图标导出，不阻断备份
+   ------------------------------------------------------------ */
+const FAVICON_B64_PREFIX = "data:image/png;base64,";
+
+/** Uint8Array → base64（分块转，避免 apply 参数过多栈溢出） */
+function bytesToBase64(bytes) {
+  let bin = "";
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  }
+  return btoa(bin);
+}
+
+/** 抓单个 URL 的 favicon 字节；非 PNG 或失败返回 null */
+async function fetchFaviconBytes(pageUrl, size) {
+  try {
+    const u = new URL(chrome.runtime.getURL("/_favicon/"));
+    u.searchParams.set("pageUrl", pageUrl);
+    u.searchParams.set("size", String(size || 16));
+    const resp = await fetch(u.toString());
+    if (!resp || !resp.ok) return null;
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    // PNG 魔数 89 50 4E 47；错误页/非图标直接丢弃
+    if (buf.length < 8 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47) return null;
+    return buf;
+  } catch (e) { return null; }
+}
+
+/** 字节签名（长度 + 校验和），用于识别浏览器统一默认图 */
+function faviconSig(buf) {
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) sum = (sum + buf[i]) | 0;
+  return buf.length + ":" + sum;
+}
+
+/** 为导出抓取图标：返回 { url -> data:image/png;base64,... }；默认图与失败项跳过 */
+async function collectExportIcons(onProgress) {
+  const out = {};
+  if (!IS_EXTENSION || !chrome.runtime || !chrome.runtime.getURL || typeof fetch !== "function") return out;
+  const targets = data.bookmarks.filter(b => !b.icon && /^https?:\/\//i.test(b.url));
+  if (!targets.length) return out;
+
+  // 默认图基准：抓一个绝不可能缓存的 host；拿到签名后据此过滤统一默认图
+  const probe = await fetchFaviconBytes("https://__flashstar_probe_invalid__.invalid/");
+  const probeSig = probe ? faviconSig(probe) : null;
+
+  const CONC = 24;
+  let done = 0;
+  for (let i = 0; i < targets.length; i += CONC) {
+    const batch = targets.slice(i, i + CONC);
+    await Promise.all(batch.map(async b => {
+      const buf = await fetchFaviconBytes(b.url, 16);
+      if (buf) {
+        const sig = faviconSig(buf);
+        if (sig !== probeSig) out[b.url] = FAVICON_B64_PREFIX + bytesToBase64(buf);
+      }
+      done++;
+    }));
+    if (onProgress) onProgress(done, targets.length);
+    await new Promise(r => setTimeout(r, 0)); // 让出主线程，保持界面响应
+  }
+  return out;
+}
+
 /** 生成标准 Netscape 书签 HTML 文本。
  *  顺序严格沿用界面显示的混合顺序表：顶层 data.rootOrder、各目录 folder.childOrder；
- *  文件夹与收藏交叉输出；三个内置根目录各自作为一级文件夹输出，回环导入时才能按别名归位。 */
-function buildExportHtml() {
+ *  文件夹与收藏交叉输出；三个内置根目录各自作为一级文件夹输出，回环导入时才能按别名归位。
+ *  iconOverride：导出前异步抓取到的 { url -> dataURI }，优先于 b.icon。 */
+function buildExportHtml(iconOverride) {
   const esc = (s) => String(s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;").replace(/`/g, "&#96;");
   const ts = Math.floor(Date.now() / 1000);
-  const iconAttr = (b) => b.icon ? ` ICON="${esc(b.icon)}"` : "";
+  const iconAttr = (b) => {
+    const ic = (iconOverride && iconOverride[b.url]) || b.icon || "";
+    return ic ? ` ICON="${esc(ic)}"` : "";
+  };
 
   // 按父目录预分组：避免逐层重复 filter 全量收藏
   const linksByFolder = new Map();
@@ -2757,23 +2831,39 @@ function buildExportHtml() {
   return html;
 }
 
-/** 保存导出：优先用系统保存窗口选位置，不支持则回退到下载 */
+/** 保存导出：优先用系统保存窗口选位置，不支持则回退到下载。
+ *  图标抓取放在保存窗口确认之后：showSaveFilePicker 必须在用户手势内调用，
+ *  否则 transient activation 过期会被浏览器拒绝；拿到 handle 后再慢慢抓图标。 */
 async function saveExport(name) {
-  const html = buildExportHtml();
+  let handle = null;
   if (window.showSaveFilePicker) {
     try {
-      const handle = await window.showSaveFilePicker({
+      handle = await window.showSaveFilePicker({
         suggestedName: name,
         types: [{ description: "HTML 书签文件", accept: { "text/html": [".html", ".htm"] } }]
       });
+    } catch (err) {
+      if (err && err.name === "AbortError") return false; // 用户取消
+      handle = null; // 其它错误 → 回退到普通下载
+    }
+  }
+
+  // 抓图标（失败不阻断导出）：有进度提示，无图标时保持原行为
+  let icons = null;
+  try {
+    icons = await collectExportIcons((done, total) => {
+      setSaveState(`正在抓取图标 ${done}/${total}…`, "warn");
+    });
+  } catch (e) { icons = null; }
+  const html = buildExportHtml(icons);
+
+  if (handle) {
+    try {
       const writable = await handle.createWritable();
       await writable.write(html);
       await writable.close();
       return true;
-    } catch (err) {
-      if (err && err.name === "AbortError") return false; // 用户取消
-      // 其它错误 → 回退到普通下载
-    }
+    } catch (err) { /* 写入失败 → 回退到普通下载 */ }
   }
   const blob = new Blob([html], { type: "text/html;charset=utf-8" });
   const url = URL.createObjectURL(blob);
