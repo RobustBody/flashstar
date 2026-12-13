@@ -193,7 +193,14 @@ body {
   border-bottom: 1px solid var(--border);
 }
 .content-head h2 { font-size: 16px; font-weight: 600; }
-.content-head .path-crumb { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.content-head .path-crumb { font-size: 12px; color: var(--muted); margin-top: 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.content-head .path-crumb .crumb-link {
+  border: 0; background: none; padding: 0; margin: 0;
+  font: inherit; color: var(--primary); cursor: pointer;
+}
+.content-head .path-crumb .crumb-link:hover { text-decoration: underline; }
+.content-head .path-crumb .crumb-sep { color: var(--muted); margin: 0 2px; }
+.content-head .path-crumb .crumb-current { color: var(--text); }
 
 /* ---- 网格配置工具栏（预设 + 自定义行列数） ---- */
 .grid-toolbar {

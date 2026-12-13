@@ -676,6 +676,55 @@ function findFolder(id, list = data.folders, path = []) {
   return null;
 }
 
+/** 返回从根到该文件夹的祖先链 [{id, name}]（含自身）；根目录/null 返回空数组 */
+function findFolderChain(id, list = data.folders, chain = []) {
+  for (const f of list) {
+    const next = [...chain, { id: f.id, name: f.name }];
+    if (f.id === id) return next;
+    if (f.children && f.children.length) {
+      const hit = findFolderChain(id, f.children, next);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** 渲染可点击面包屑：祖先为按钮可点返回，当前级为普通文本不可点。
+ *  用 createElement/textContent 构建，避免文件夹名含 HTML 时注入。 */
+function renderBreadcrumb(folderId) {
+  const box = $("#currentFolderPath");
+  if (!box) return;
+  box.replaceChildren();
+  const crumbs = [{ id: null, name: "收藏夹" }]; // 第一级固定为虚拟根
+  if (folderId != null) {
+    const chain = findFolderChain(folderId);
+    if (chain) crumbs.push(...chain);
+  }
+  crumbs.forEach((crumb, i) => {
+    if (i > 0) {
+      const sep = document.createElement("span");
+      sep.className = "crumb-sep";
+      sep.textContent = "/";
+      box.appendChild(sep);
+    }
+    const isCurrent = i === crumbs.length - 1;
+    if (isCurrent) {
+      const span = document.createElement("span");
+      span.className = "crumb-current";
+      span.textContent = crumb.name;
+      box.appendChild(span);
+    } else {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "crumb-link";
+      btn.textContent = crumb.name;
+      btn.title = "返回到「" + crumb.name + "」";
+      btn.addEventListener("click", () => selectFolder(crumb.id));
+      box.appendChild(btn);
+    }
+  });
+}
+
 /** 递归计算某文件夹下的收藏数量（含子文件夹） */
 function countBookmarks(folderId) {
   let n = 0;
@@ -1367,10 +1416,10 @@ function selectFolder(folderId, persist = true) {
     .find(r => r.dataset.id === targetId);
   if (row) row.classList.add("active");
 
-  // 更新路径面包屑
+  // 更新路径面包屑（祖先可点返回，见 renderBreadcrumb）
   const hit = findFolder(folderId);
   $("#currentFolderName").textContent = hit ? hit.folder.name : "收藏夹（根目录）";
-  $("#currentFolderPath").textContent = hit ? "/ 收藏夹 / " + hit.path.join(" / ") : "/ 收藏夹";
+  renderBreadcrumb(folderId);
 
   renderBookmarks();
 }
@@ -3198,7 +3247,11 @@ function startFolderRename(folderId, area = "tree") {
         save();
         renderTree();          // 刷新左侧名称（展开状态会被保留）
         renderBookmarks();     // 刷新右侧文件夹卡片名称
-        if (currentFolderId === folderId) $("#currentFolderName").textContent = val;
+        // 若重命名的是当前目录或其祖先，标题与面包屑都要跟着更新
+        if (currentFolderId === folderId || findFolderChain(currentFolderId)?.some(n => n.id === folderId)) {
+          $("#currentFolderName").textContent = currentFolderId === folderId ? val : $("#currentFolderName").textContent;
+          renderBreadcrumb(currentFolderId);
+        }
       }
     } finally {
       // 无论保存/取消/备份失败，都恢复拖拽与原始显示，避免卡片卡在不可拖状态
