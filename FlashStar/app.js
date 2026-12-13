@@ -3032,22 +3032,37 @@ function startFolderRename(folderId, area = "tree") {
 
   targetEl.style.display = "none";
   targetEl.parentNode.insertBefore(input, targetEl);
+  // 编辑期间临时关闭祖先的可拖拽性：右侧文件夹卡片是 draggable，在输入框里拖选文字
+  // 会被浏览器当成拖动文件夹（dragstart 由 draggable 祖先直接发出，input 上的
+  // mousedown/click stopPropagation 拦不住）。收藏条目的 startInlineEdit 早有同类处理，
+  // 这里此前遗漏。左树编辑时 input 的祖先无 draggable，不受影响。
+  const dragOwners = [];
+  for (let p = input.parentElement; p; p = p.parentElement) {
+    if (p.draggable) { dragOwners.push(p); p.draggable = false; }
+  }
+  // 双保险：若某些内核仍从输入框发出 dragstart，就地拦掉
+  input.addEventListener("dragstart", (e) => { e.preventDefault(); e.stopPropagation(); });
   input.focus();
   input.select(); // 新建的"新建文件夹"可直接输入覆盖
 
   async function finish(commit) {
     if (finished) return;
     finished = true;
-    const val = input.value.trim();
-    input.remove();
-    targetEl.style.display = "";
-    if (commit && val && val !== original) {
-      if (!await backupBefore("重命名文件夹")) return; // 备份失败：放弃改名
-      hit.folder.name = val;
-      save();
-      renderTree();          // 刷新左侧名称（展开状态会被保留）
-      renderBookmarks();     // 刷新右侧文件夹卡片名称
-      if (currentFolderId === folderId) $("#currentFolderName").textContent = val;
+    try {
+      const val = input.value.trim();
+      if (commit && val && val !== original) {
+        if (!await backupBefore("重命名文件夹")) return; // 备份失败：放弃改名
+        hit.folder.name = val;
+        save();
+        renderTree();          // 刷新左侧名称（展开状态会被保留）
+        renderBookmarks();     // 刷新右侧文件夹卡片名称
+        if (currentFolderId === folderId) $("#currentFolderName").textContent = val;
+      }
+    } finally {
+      // 无论保存/取消/备份失败，都恢复拖拽与原始显示，避免卡片卡在不可拖状态
+      input.remove();
+      if (targetEl.isConnected) targetEl.style.display = "";
+      dragOwners.forEach(p => { if (p.isConnected) p.draggable = true; });
     }
   }
 
