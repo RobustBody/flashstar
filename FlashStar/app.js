@@ -2101,11 +2101,18 @@ async function reorderInList(dragId, dragType, targetId, before) {
 async function performDrop(targetId) {
   targetId = effectiveTargetId(targetId);
   if (!dragData || !isValidDropTarget(targetId)) return false;
+  // 本函数是 async，但两个 drop 事件处理器都是 fire-and-forget 调用（不 await），
+  // 返回后立即 clearDragState() 把全局 dragData/dragBatch 清空。批量分支要等
+  // await backupBefore 之后才读到 dragBatch，此时已是 null → forEach 抛异常、整组静默失败。
+  // 单个分支因 moveXxxTo(dragData.id, ...) 的参数在 await 之前就求值才幸免。
+  // 修复：在第一个 await 之前把状态快照到局部变量，后续一律用局部副本。
+  const batch = dragBatch ? dragBatch.slice() : null;
+  const drag = dragData;
   let ok = false;
 
-  if (dragBatch && dragBatch.length > 1) {
+  if (batch && batch.length > 1) {
     if (!await backupBefore("拖拽批量移动")) { clearDragState(); return false; }
-    dragBatch.forEach(key => {
+    batch.forEach(key => {
       const split = key.indexOf(":");
       const type = key.slice(0, split), id = key.slice(split + 1);
       if (type === "bm") {
@@ -2120,12 +2127,12 @@ async function performDrop(targetId) {
       renderTree();
       selectFolder(currentFolderId);
       save();
-      setSaveState(`已移动 ${dragBatch.length} 项`, "ok");
+      setSaveState(`已移动 ${batch.length} 项`, "ok");
     }
   } else {
-    ok = dragData.type === "folder"
-      ? await moveFolderTo(dragData.id, targetId)
-      : await moveBookmarkTo(dragData.id, targetId);
+    ok = drag.type === "folder"
+      ? await moveFolderTo(drag.id, targetId)
+      : await moveBookmarkTo(drag.id, targetId);
   }
 
   clearDragState();
