@@ -610,6 +610,16 @@ let selectionAnchor = null;     // Shift 范围选择的锚点项 key（普通�
 /** 选中项 key */
 function itemKey(type, id) { return type + ":" + id; }
 function clearSelection() { selectedKeys.clear(); selectionAnchor = null; }
+/** 退出多选模式：关闭开关、清空勾选。批量操作成功后调用——此前只清勾选却保留
+ *  multiSelectMode=true，勾选框仍在但已无选中项，用户以为回到普通模式，点击卡片却
+ *  被 buildFolderCard 里的 `if (multiSelectMode) return` 拦住，表现为"用一段时间后
+ *  右侧无法点击进入文件夹"。 */
+function exitMultiSelect() {
+  multiSelectMode = false;
+  clearSelection();
+  const tg = $("#multiToggle");
+  if (tg) tg.checked = false;
+}
 
 /**
  * 复选框点击统一处理（click 事件才带 shiftKey，change 事件不带）。
@@ -1572,7 +1582,11 @@ function buildFolderCard(folder, path = "") {
   }
 
   li.addEventListener("click", () => {
-    if (multiSelectMode) return; // 多选时点击卡片不进入文件夹
+    // 多选且确实有勾选时才不进入；若 multiSelectMode 因某条路径残留为 true 但没有任何
+    // 勾选项（用户主观上是普通浏览），仍允许进入，避免"没开多选却点不进文件夹、刷新
+    // 后恢复"。无选中项时进入也不会误伤任何批量操作。
+    if (multiSelectMode && selectedKeys.size > 0) return;
+    if (multiSelectMode && !selectedKeys.size) exitMultiSelect();
     selectFolder(folder.id);
     // 同步展开左侧对应节点
     const node = Array.from(document.querySelectorAll(".tree-node"))
@@ -1697,10 +1711,10 @@ function buildBookmarkItem(bm, path = "") {
     li.insertBefore(check, li.firstChild);
   }
 
-  // 双击卡片空白区域：在新标签页打开该收藏
+  // 双击卡片空白区域：在新标签页打开该收藏。多选模式下同样允许（勾选靠复选框，
+  // 双击空白不影响选中状态），避免"进入多选后就无法双击打开链接"。
   li.title = "双击空白处在新标签页打开链接";
   li.addEventListener("dblclick", (e) => {
-    if (multiSelectMode) return;
     if (e.target.closest(".editable, .inline-input, .bm-actions, .item-check")) return;
     // 仅拦截可执行脚本协议；ftp/mailto/tel 等其他协议照常打开
     let u;
@@ -2052,6 +2066,21 @@ async function reorderFolder(folderId, targetId, before) {
     else targetList.splice(before ? idx : idx + 1, 0, folder);
   }
 
+  // 顺序表同步：左侧树按 children 数组渲染（所以视图立刻变了），但右侧显示与写回
+  // 浏览器都走 childOrder/rootOrder 顺序表。此前只动 children、不动顺序表，导致
+  // 拖动后视图有变化、浏览器没写回、刷新后又变回原顺序。跨层级时先从源父目录顺序表
+  // 移除，再插到目标父目录顺序表的目标项前/后（语义与上面的 children splice 一致）。
+  const clearFromSource = parentId => {
+    const arr = getOrderArr(parentId);
+    if (!arr) return;
+    const c = arr.filter(x => x !== folderId);
+    if (parentId === null || parentId === undefined) data.rootOrder = c;
+    else { const h = findFolder(parentId); if (h) h.folder.childOrder = c; }
+  };
+  if (sourceParent !== targetParent) clearFromSource(sourceParent);
+  orderPlace(targetParent, folderId, targetId, before);
+  normalizeOrder();
+
   renderTree();
   renderBookmarks();
   save();
@@ -2123,7 +2152,7 @@ async function performDrop(targetId) {
       }
     });
     if (ok) {
-      clearSelection();
+      exitMultiSelect();
       renderTree();
       selectFolder(currentFolderId);
       save();
@@ -3097,14 +3126,17 @@ function findParentFolderId(id, list = data.folders, parentId = null) {
   return undefined;
 }
 
-/** 在指定父目录的列表最上面插入待命名文件夹，并立即进入行内编辑 */
+/** 在指定父目录新建文件夹并立即进入行内编辑。
+ *  插到列表末尾：浏览器的 bookmarks.create 默认追加末尾、normalizeOrder 也把新 id
+ *  追加到顺序表末尾，三处（显示/内存/浏览器）统一，避免顺序打架或触发额外的 move
+ *  事件引发外部 reload 竞态。 */
 async function addFolderAtTop(parentId, area = "card") {
   parentId = effectiveTargetId(parentId);
   const parentHit = findFolder(parentId);
   const siblings = parentHit ? parentHit.folder.children : data.folders;
   const folder = { id: genId(collectAllIds(), "folder"), name: "新建文件夹", children: [] };
   if (!await backupBefore("新建文件夹")) return; // 备份失败：取消新建
-  siblings.unshift(folder);
+  siblings.push(folder);   // 末尾：与浏览器 create 默认位置、顺序表追加位置一致
   save(); // 先落盘占位；命名完成后再保存一次
 
   renderTree();
@@ -3160,7 +3192,7 @@ $("#bookmarkList").addEventListener("contextmenu", (e) => {
   });
 });
 
-// 左侧树：右键文件夹 → 编辑 / 删除 / 添加（同级最上面）；右键根目录或空白处 → 仅添加
+// 左侧树：右键文件夹 → 编辑 / 删除 / 添加（在其下级末尾）；右键根目录或空白处 → 仅添加
 $("#treeRoot").addEventListener("contextmenu", (e) => {
   const row = e.target.closest(".tree-row");
   if (!row || row.dataset.id === ROOT_ID) {
@@ -3414,7 +3446,7 @@ $("#moveConfirm").addEventListener("click", async () => {
     }
   });
   $("#moveModal").classList.remove("show");
-  clearSelection();
+  exitMultiSelect();
   renderTree();
   selectFolder(currentFolderId);
   save();
@@ -3447,7 +3479,7 @@ $("#btnBatchDelete").addEventListener("click", async () => {
       data.bookmarks = data.bookmarks.filter(b =>
         !bmIds.includes(b.id) && !allFolderIds.has(b.folderId));
       if (currentFolderId !== null && allFolderIds.has(currentFolderId)) currentFolderId = null;
-      clearSelection();
+      exitMultiSelect();
       renderTree();
       selectFolder(currentFolderId);
       save();
