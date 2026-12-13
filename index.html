@@ -18,6 +18,7 @@
     --soft: #eef0ff;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
     color: var(--ink);
@@ -43,8 +44,10 @@
   .nav a.icon-link {
     height: 38px; margin-left: 10px; padding: 0 12px; gap: 7px; font-size: 14px; font-weight: 500;
     display: inline-flex; align-items: center; justify-content: center;
+    white-space: nowrap; flex-shrink: 0;
     color: var(--muted); background: var(--card); border: 1px solid var(--line); border-radius: 10px;
   }
+  .nav a.icon-link span { white-space: nowrap; }
   .nav a.icon-link svg { width: 18px; height: 18px; fill: currentColor; }
   .nav a.icon-link img { width: 18px; height: 18px; border-radius: 4px; }
   .nav a.icon-link:hover { color: var(--brand); border-color: var(--brand); background: var(--soft); }
@@ -104,6 +107,46 @@
   .privacy p { color: var(--muted); max-width: 680px; margin: 0 auto 16px; font-size: 15px; }
   .privacy a { color: var(--brand); font-weight: 600; }
 
+  /* 更新日志 */
+  .changelog-lead { text-align: center; color: var(--muted); margin-bottom: 20px; font-size: 14px; }
+  .changelog-lead a { color: var(--brand); }
+  .latest-card {
+    background: var(--card); border: 1px solid #d9dcf5; border-radius: 16px;
+    padding: 24px 26px; max-width: 720px; margin: 0 auto;
+  }
+  .latest-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .ver-badge {
+    display: inline-block; padding: 3px 10px; border-radius: 999px;
+    background: var(--soft); color: var(--brand); font-size: 13px; font-weight: 700;
+  }
+  .ver-title { font-size: 17px; font-weight: 600; }
+  .ver-date { color: var(--muted); font-size: 13px; }
+  .latest-card ul { margin: 12px 0 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
+  .latest-card li { margin: 4px 0; }
+  .latest-card .hl-cat { color: var(--brand); font-weight: 600; margin-right: 6px; }
+  .latest-card .changelog-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 18px; }
+  .btn.small { padding: 8px 16px; font-size: 14px; }
+  .all-versions { max-width: 720px; margin: 18px auto 0; display: grid; gap: 12px; }
+  .ver-item { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .ver-item > summary {
+    cursor: pointer; padding: 16px 20px; list-style: none;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-weight: 600;
+  }
+  .ver-item > summary::-webkit-details-marker { display: none; }
+  .ver-item > summary::after { content: '+'; margin-left: auto; color: var(--brand); font-size: 18px; }
+  .ver-item[open] > summary::after { content: '−'; }
+  .ver-item .ver-body { padding: 0 20px 20px; border-top: 1px solid var(--line); }
+  .ver-body h3 { font-size: 15px; margin: 18px 0 6px; color: var(--brand); }
+  .ver-body h3:first-child { margin-top: 14px; }
+  .ver-body p, .ver-body li { font-size: 14px; color: var(--muted); }
+  .ver-body ul { padding-left: 20px; margin: 6px 0; }
+  .ver-body li { margin: 3px 0; }
+  .ver-body code { background: var(--soft); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  .ver-body a { color: var(--brand); }
+  .ver-body blockquote { border-left: 3px solid var(--brand); padding-left: 12px; color: var(--muted); margin: 10px 0; }
+  .changelog-status { text-align: center; color: var(--muted); font-size: 14px; max-width: 720px; margin: 0 auto; }
+  .changelog-status a { color: var(--brand); }
+
   footer { border-top: 1px solid var(--line); padding: 28px 0 40px; text-align: center; color: var(--muted); font-size: 13px; }
   footer a { color: var(--brand); }
 
@@ -111,7 +154,16 @@
     .hero h1 { font-size: 32px; }
     .features { grid-template-columns: 1fr; }
     .shots { grid-template-columns: 1fr; }
+    .nav { gap: 8px; }
     .nav a.link { display: none; }
+    .nav a.link.changelog-link { display: inline; white-space: nowrap; flex-shrink: 0; padding: 8px 4px; }
+    .nav .name { font-size: 14px; white-space: nowrap; }
+    .nav .name-cn { display: none; }
+    .nav a.icon-link { width: 34px; height: 34px; margin-left: 0; padding: 0; gap: 0; }
+    .nav a.icon-link span { display: none; }
+    .nav a.icon-link svg, .nav a.icon-link img { width: 18px; height: 18px; }
+    .latest-card { padding: 18px; }
+    .ver-title { font-size: 15px; }
   }
 </style>
 </head>
@@ -119,10 +171,11 @@
 <header>
   <div class="wrap nav">
     <img src="assets/icon128.png" alt="FlashStar 图标">
-    <span class="name">FlashStar·闪电星</span>
+    <span class="name">FlashStar<span class="name-cn">·闪电星</span></span>
     <span class="spacer"></span>
     <a class="link" href="#features">功能</a>
     <a class="link" href="#shots">展示</a>
+    <a class="link changelog-link" href="#changelog">更新日志</a>
     <a class="icon-link pending-release" href="https://github.com/RobustBody/flashstar" title="GitHub 源码仓库" aria-label="GitHub 源码仓库">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
       <span>GitHub</span>
@@ -207,6 +260,16 @@
       </div>
     </div>
   </section>
+
+  <section id="changelog">
+    <h2 class="sec-title">更新日志</h2>
+    <p class="changelog-lead">版本信息实时读取自 <a href="https://github.com/RobustBody/flashstar/releases" target="_blank" rel="noopener">GitHub Releases</a>，每个版本包含新增、优化与修复内容。</p>
+    <div id="latest-box"><p class="changelog-status">正在读取最新版本…</p></div>
+    <div class="cta" style="margin-top:20px">
+      <button class="btn ghost small" id="toggle-all" type="button" hidden>查看全部历史版本</button>
+    </div>
+    <div class="all-versions" id="all-versions" hidden></div>
+  </section>
 </main>
 
 <footer>
@@ -216,5 +279,140 @@
     <a href="https://robustbody.github.io/flashstar-privacy/">隐私政策</a>
   </div>
 </footer>
+
+<script>
+(function () {
+  'use strict';
+  var API = 'https://api.github.com/repos/RobustBody/flashstar/releases?per_page=100';
+  var RELEASES = 'https://github.com/RobustBody/flashstar/releases';
+  var latestBox = document.getElementById('latest-box');
+  var allBox = document.getElementById('all-versions');
+  var toggleBtn = document.getElementById('toggle-all');
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function mdInline(s) {
+    return esc(s)
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  }
+  function mdToHtml(md) {
+    var lines = String(md || '').split(/\r?\n/), out = [], inUl = false;
+    function closeUl() { if (inUl) { out.push('</ul>'); inUl = false; } }
+    lines.forEach(function (raw) {
+      var line = raw.trim();
+      if (/^-\s+/.test(line)) {
+        if (!inUl) { out.push('<ul>'); inUl = true; }
+        out.push('<li>' + mdInline(line.replace(/^-\s+/, '')) + '</li>');
+        return;
+      }
+      closeUl();
+      if (!line) return;
+      if (/^###\s+/.test(line)) out.push('<h3>' + mdInline(line.replace(/^###\s+/, '')) + '</h3>');
+      else if (/^##\s+/.test(line)) out.push('<p><strong>' + mdInline(line.replace(/^##\s+/, '')) + '</strong></p>');
+      else if (/^>\s+/.test(line)) out.push('<blockquote>' + mdInline(line.replace(/^>\s+/, '')) + '</blockquote>');
+      else out.push('<p>' + mdInline(line) + '</p>');
+    });
+    closeUl();
+    return out.join('');
+  }
+  function fmtDate(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  // 只保留「新增功能 / 体验优化 / 问题修复」等实质章节，去掉开头介绍、隐私说明与末尾安装方式（含主页/隐私/协议）
+  function trimBody(body) {
+    var lines = String(body || '').split(/\r?\n/), out = [], started = false;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i], t = line.trim();
+      if (/^###\s+/.test(t)) {
+        var title = t.replace(/^###\s+/, '');
+        if (/安装|下载|获取/.test(title)) {
+          if (started) break;
+          continue;
+        }
+        started = true;
+      }
+      if (started) out.push(line);
+    }
+    while (out.length && !out[out.length - 1].trim()) out.pop();
+    return out.join('\n');
+  }
+  function brief(line) {
+    var s = line.replace(/^-\s+/, '');
+    var bold = s.match(/\*\*(.+?)\*\*/);
+    if (bold) return bold[1];
+    s = s.replace(/^(修复|优化|改进|新增)[：:]\s*/, '');
+    var colon = s.split('：')[0];
+    if (colon !== s && colon.length >= 2) return colon;
+    return s.length > 22 ? s.slice(0, 22) + '…' : s;
+  }
+  function highlights(body) {
+    var lines = String(body || '').split(/\r?\n/), picks = [], cat = '';
+    var sections = [[/^###\s+新增功能/, '新增'], [/^###\s+体验优化/, '优化'], [/^###\s+问题修复/, '修复']];
+    var counts = { 新增: 0, 优化: 0, 修复: 0 }, PER = 2;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      var hit = null;
+      for (var s = 0; s < sections.length; s++) if (sections[s][0].test(line)) { hit = sections[s][1]; break; }
+      if (/^###\s+/.test(line)) { cat = hit || ''; continue; }
+      if (cat && /^-\s+/.test(line) && counts[cat] < PER) {
+        picks.push({ cat: cat, text: brief(line) });
+        counts[cat]++;
+      }
+    }
+    return picks;
+  }
+  function renderLatest(rel) {
+    var picks = highlights(rel.body);
+    var html = '<div class="latest-card"><div class="latest-head">' +
+      '<span class="ver-badge">' + esc(rel.tag_name) + '</span>' +
+      '<span class="ver-title">' + esc(rel.name || rel.tag_name) + '</span>' +
+      '<span class="ver-date">' + esc(fmtDate(rel.published_at)) + '</span></div>';
+    if (picks.length) {
+      html += '<ul>' + picks.map(function (p) {
+        return '<li><span class="hl-cat">' + esc(p.cat) + '·</span>' + esc(p.text) + '</li>';
+      }).join('') + '</ul>';
+    }
+    html += '<div class="changelog-actions"><a class="btn ghost small" href="' + esc(rel.html_url) +
+      '" target="_blank" rel="noopener">在 GitHub 查看完整说明</a></div></div>';
+    latestBox.innerHTML = html;
+  }
+  function renderAll(list) {
+    allBox.innerHTML = list.map(function (rel) {
+      return '<details class="ver-item"><summary>' +
+        '<span class="ver-badge">' + esc(rel.tag_name) + '</span>' +
+        '<span>' + esc(rel.name || rel.tag_name) + '</span>' +
+        '<span class="ver-date">' + esc(fmtDate(rel.published_at)) + '</span></summary>' +
+        '<div class="ver-body">' + mdToHtml(trimBody(rel.body)) +
+        '<p><a href="' + esc(rel.html_url) + '" target="_blank" rel="noopener">在 GitHub 查看此版本 →</a></p></div></details>';
+    }).join('');
+  }
+  function fail() {
+    latestBox.innerHTML = '<p class="changelog-status">版本信息暂时无法读取，可前往 ' +
+      '<a href="' + RELEASES + '" target="_blank" rel="noopener">GitHub Releases</a> 查看。</p>';
+    toggleBtn.hidden = true;
+  }
+  fetch(API, { headers: { 'Accept': 'application/vnd.github+json' } })
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (list) {
+      if (!Array.isArray(list) || !list.length) { fail(); return; }
+      renderLatest(list[0]);
+      renderAll(list);
+      toggleBtn.hidden = false;
+      toggleBtn.addEventListener('click', function () {
+        var open = allBox.hidden;
+        allBox.hidden = !open;
+        toggleBtn.textContent = open ? '收起历史版本' : '查看全部历史版本';
+      });
+    })
+    .catch(fail);
+})();
+</script>
 </body>
 </html>
