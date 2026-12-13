@@ -1864,6 +1864,14 @@ function startInlineEdit(el, field, bm) {
   const item = el.closest(".bookmark-item");
   let finished = false; // 防止 blur 与 Enter 重复触发
 
+  // 编辑期间临时关闭祖先的可拖拽性：draggable 祖先会抢走 input 内的鼠标拖选，
+  // 在窄卡片里尤其明显（dragstart 由祖先直接发出，input 上的 mousedown 拦不住）。
+  // startFolderRename 早有同类处理，这里此前遗漏——补齐以统一两处编辑框行为。
+  const dragOwners = [];
+  for (let p = input.parentElement || el.parentElement; p; p = p.parentElement) {
+    if (p.draggable) { dragOwners.push(p); p.draggable = false; }
+  }
+
   /** 结束编辑：commit=true 保存并退出，false 放弃并退出 */
   async function finish(commit) {
     if (finished) return;
@@ -1899,6 +1907,8 @@ function startInlineEdit(el, field, bm) {
         item.classList.remove("editing");
         item.draggable = true;      // 恢复可拖拽
       }
+      // 恢复编辑期临时禁用的祖先拖拽，避免卡片卡在不可拖状态
+      dragOwners.forEach(p => { if (p.isConnected) p.draggable = true; });
       el.style.display = "";        // 显示原来的名称/链接
       input.remove();               // 移除输入框
     }
@@ -1911,6 +1921,12 @@ function startInlineEdit(el, field, bm) {
     item.draggable = false;
     item.classList.add("editing");
   }
+  // 拦截编辑框内的鼠标/拖拽事件冒泡：否则点击会传到卡片的单击/双击处理，
+  // 在浏览器里拖选文字还可能被祖先识别为卡片拖动、使输入框失焦；
+  // 拦截后拖选与卡片拖动互不干扰（统一两处编辑框的拖拽行为，与文件夹编辑框一致）。
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("mousedown", (e) => e.stopPropagation());
+  input.addEventListener("dragstart", (e) => { e.preventDefault(); e.stopPropagation(); });
   input.focus();
   input.select();
 

@@ -320,6 +320,10 @@ body {
   padding: 2px 6px;
   outline: none;
   background: #fff;
+  /* 统一显式允许选中文字：左树此前单独设过 text，这里提到全局，
+     让收藏卡片、文件夹卡片与左树的编辑框行为一致（不再依赖各内核对 auto 的差异处理）。 */
+  user-select: text;
+  -webkit-user-select: text;
 }
 /* 收藏卡片里的编辑框：宽度随输入文字长短自动伸缩（由 JS 同步 size 属性） */
 .bookmark-item .inline-input {
