@@ -1769,7 +1769,18 @@ function buildBookmarkItem(bm, path = "") {
     let u;
     try { u = new URL(bm.url, location.href); } catch (err) { return; }
     if (/^(javascript|data|vbscript):$/i.test(u.protocol)) return;
-    window.open(bm.url, "_blank", "noopener,noreferrer");
+    // 浏览器内部协议（chrome:// / edge:// / about: / view-source: 等）无法用
+    // window.open 打开——浏览器会静默拦截（不抛错也不开标签）。必须走扩展 API
+    // chrome.tabs.create（无需 tabs 权限），与下方"导入书签"打开 chrome://settings 同理。
+    if (/^(chrome|chrome-extension|chrome-search|edge|about|view-source|devtools):$/i.test(u.protocol)) {
+      if (chrome && chrome.tabs && chrome.tabs.create) {
+        chrome.tabs.create({ url: bm.url });
+      } else {
+        window.open(bm.url, "_blank", "noopener,noreferrer"); // 降级
+      }
+    } else {
+      window.open(bm.url, "_blank", "noopener,noreferrer");
+    }
   });
 
   return li;
