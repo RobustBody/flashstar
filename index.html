@@ -355,15 +355,13 @@
   function highlights(body) {
     var lines = String(body || '').split(/\r?\n/), picks = [], cat = '';
     var sections = [[/^###\s+新增功能/, '新增'], [/^###\s+体验优化/, '优化'], [/^###\s+问题修复/, '修复']];
-    var counts = { 新增: 0, 优化: 0, 修复: 0 }, PER = 2;
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
       var hit = null;
       for (var s = 0; s < sections.length; s++) if (sections[s][0].test(line)) { hit = sections[s][1]; break; }
       if (/^###\s+/.test(line)) { cat = hit || ''; continue; }
-      if (cat && /^-\s+/.test(line) && counts[cat] < PER) {
+      if (cat && /^-\s+/.test(line)) {
         picks.push({ cat: cat, text: brief(line) });
-        counts[cat]++;
       }
     }
     return picks;
