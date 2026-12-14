@@ -1826,10 +1826,12 @@ function buildBookmarkItem(bm, path = "") {
     let u;
     try { u = new URL(bm.url, location.href); } catch (err) { return; }
     if (/^(javascript|data|vbscript):$/i.test(u.protocol)) return;
-    // 浏览器内部协议（chrome:// / edge:// / about: / view-source: 等）无法用
-    // window.open 打开——浏览器会静默拦截（不抛错也不开标签）。必须走扩展 API
-    // chrome.tabs.create（无需 tabs 权限），与下方"导入书签"打开 chrome://settings 同理。
-    if (/^(chrome|chrome-extension|chrome-search|edge|about|view-source|devtools):$/i.test(u.protocol)) {
+    // 扩展页里 window.open 会被静默拦截（不抛错也不开标签）、但扩展 API 可打开的特殊协议：
+    // chrome:// / chrome-native:// / chrome-untrusted:// / chrome-extension:// /
+    // chrome-search:// / chrome-error:// / edge:// / about: / view-source: /
+    // devtools:// / file:// / filesystem:// / externalfile:// / googlechrome://。
+    // 统一走 chrome.tabs.create（无需额外权限），与下方"导入书签"打开设置页同理。
+    if (/^(chrome|chrome-native|chrome-untrusted|chrome-extension|chrome-search|chrome-error|edge|about|view-source|devtools|file|filesystem|externalfile|googlechrome):$/i.test(u.protocol)) {
       if (chrome && chrome.tabs && chrome.tabs.create) {
         chrome.tabs.create({ url: bm.url });
       } else {
