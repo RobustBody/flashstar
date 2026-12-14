@@ -373,6 +373,16 @@ function buildChildOrder(folders, bookmarks, rootOrder) {
 async function readBrowserBookmarks() {
   const tree = await bmCall("getTree");
   const roots = (tree[0] && tree[0].children) || [];
+  // 部分内核在内置目录被清空后，getTree 不再返回空目录；用上次读到的元数据补齐，
+  // 避免「手机收藏夹」等内容被清空后整个目录从界面上消失。
+  const knownRoots = new Map(browserRoots.map(r => [r.folderType, r]));
+  ROOT_ORDER.forEach(type => {
+    if (roots.some(r => rootTypeOf(r) === type)) return;
+    const known = knownRoots.get(type);
+    if (known && known.chromeId != null) {
+      roots.push({ id: known.chromeId, title: known.name, folderType: type, children: [] });
+    }
+  });
 
   // 固定顺序：收藏夹栏 → 其他收藏夹 → 移动收藏夹；未知根目录排最后
   const ordered = [];
@@ -3165,23 +3175,41 @@ function removeFolderFromList(list, id) {
   return false;
 }
 
-/** 删除文件夹（含子文件夹与其中的收藏），二次确认 */
+/** 删除文件夹（含子文件夹与其中的收藏），二次确认；内置根目录只能清空内容、目录本身保留 */
 async function confirmDeleteFolder(id) {
   const hit = findFolder(id);
   if (!hit) return;
-  if (hit.folder.virtualRoot) {
-    showConfirm({
-      title: "浏览器内置目录",
-      bodyHtml: "「" + escHtml(hit.folder.name) + "」是浏览器内置目录，不能删除。",
-      confirmText: "知道了",
-      danger: false,
-      onConfirm: () => {}
-    });
-    return;
-  }
   const ids = collectFolderTreeIds(id);
   const bmCount = data.bookmarks.filter(b => ids.includes(b.folderId)).length;
   const subCount = ids.length - 1;
+  if (hit.folder.virtualRoot) {
+    if (!subCount && !bmCount) {
+      showConfirm({
+        title: "清空目录",
+        bodyHtml: "「" + escHtml(hit.folder.name) + "」已经是空的，无需清空。",
+        confirmText: "知道了",
+        danger: false,
+        onConfirm: () => {}
+      });
+      return;
+    }
+    if (!await backupBefore("清空内置目录")) return;
+    showConfirm({
+      title: "清空目录",
+      bodyHtml: `「<b>${escHtml(hit.folder.name)}</b>」是浏览器内置目录，不能删除。<br>` +
+        `确定清空其中的 <b>${subCount}</b> 个子文件夹和 <b>${bmCount}</b> 条收藏吗？目录本身会保留。<br>${BACKUP_OK_TIP}`,
+      confirmText: "确认清空",
+      onConfirm: () => {
+        ids.slice(1).forEach(x => removeFolderFromList(data.folders, x));
+        data.bookmarks = data.bookmarks.filter(b => !ids.includes(b.folderId));
+        if (currentFolderId !== null && ids.includes(currentFolderId)) currentFolderId = id;
+        renderTree();
+        selectFolder(currentFolderId);
+        save();
+      }
+    });
+    return;
+  }
   if (!await backupBefore("删除文件夹")) return; // 备份失败：已弹提示并取消
   showConfirm({
     title: "删除文件夹",
@@ -3623,7 +3651,7 @@ $("#moveConfirm").addEventListener("click", async () => {
   if (moved) setSaveState(`已移动 ${moved} 项${skipped ? `，跳过 ${skipped} 项` : ""}`, "ok");
 });
 
-/** 批量删除：文件夹级联删除、收藏一并移除 */
+/** 批量删除：普通文件夹级联删除；选中的浏览器内置根目录清空内容、目录本身保留 */
 $("#btnBatchDelete").addEventListener("click", async () => {
   if (!selectedKeys.size) { alert("请先勾选要删除的收藏或文件夹"); return; }
   const bmIds = [], folderIds = [];
@@ -3632,23 +3660,45 @@ $("#btnBatchDelete").addEventListener("click", async () => {
     const type = key.slice(0, split), id = key.slice(split + 1);
     if (type === "bm") bmIds.push(id); else folderIds.push(id);
   });
-  const allFolderIds = new Set();
-  folderIds.forEach(id => collectFolderTreeIds(id).forEach(x => allFolderIds.add(x)));
+  // 内置根（收藏夹栏 / 其他收藏夹 / 手机收藏夹）不是普通文件夹，不能从书签树里删掉；
+  // 选中它们表示「清空其中全部内容」，根目录保留，方便一次性清空所有收藏夹。
+  const clearRootIds = folderIds.filter(id => isVirtualRoot(id));
+  const deletableFolderIds = folderIds.filter(id => !isVirtualRoot(id));
+  const removeFolderIds = new Set();   // 从 data.folders 移除（不含内置根）
+  const affectedFolderIds = new Set(); // 其中的收藏要一并清掉（含内置根本身）
+  deletableFolderIds.forEach(id => collectFolderTreeIds(id).forEach(x => {
+    removeFolderIds.add(x); affectedFolderIds.add(x);
+  }));
+  clearRootIds.forEach(id => {
+    const tree = collectFolderTreeIds(id);
+    tree.forEach(x => affectedFolderIds.add(x));
+    tree.slice(1).forEach(x => removeFolderIds.add(x)); // 只清内容，保留根
+  });
   const extraBmCount = data.bookmarks.filter(b =>
-    !bmIds.includes(b.id) && allFolderIds.has(b.folderId)).length;
+    !bmIds.includes(b.id) && affectedFolderIds.has(b.folderId)).length;
+  const rootNames = clearRootIds.map(id => {
+    const hit = findFolder(id);
+    return hit ? hit.folder.name : "";
+  }).filter(Boolean);
   if (!await backupBefore("批量删除")) return; // 备份失败：已弹提示并取消
 
+  const rootOnly = clearRootIds.length && !bmIds.length && !deletableFolderIds.length;
   showConfirm({
-    title: "批量删除",
-    bodyHtml: `确定删除选中的 <b>${bmIds.length}</b> 条收藏、<b>${folderIds.length}</b> 个文件夹吗？` +
-      (extraBmCount ? `<br>文件夹内另有 <b>${extraBmCount}</b> 条收藏会一并删除。` : "") +
-      `<br>${BACKUP_OK_TIP}`,
-    confirmText: "确认删除",
+    title: rootOnly ? "清空目录" : "批量删除",
+    bodyHtml: rootOnly
+      ? `确定清空选中的 <b>${clearRootIds.length}</b> 个浏览器内置目录（${escHtml(rootNames.join("、"))}）中的全部内容吗？<br>` +
+        `共 <b>${removeFolderIds.size}</b> 个子文件夹、<b>${extraBmCount}</b> 条收藏会被删除，目录本身保留。<br>${BACKUP_OK_TIP}`
+      : `确定删除选中的 <b>${bmIds.length}</b> 条收藏、<b>${deletableFolderIds.length}</b> 个文件夹吗？` +
+        (extraBmCount ? `<br>其中另有 <b>${extraBmCount}</b> 条收藏会一并删除。` : "") +
+        (clearRootIds.length ? `<br>选中的 <b>${clearRootIds.length}</b> 个浏览器内置目录（${escHtml(rootNames.join("、"))}）将清空全部内容，目录本身保留。` : "") +
+        `<br>${BACKUP_OK_TIP}`,
+    confirmText: rootOnly ? "确认清空" : "确认删除",
     onConfirm: () => {
-      folderIds.forEach(id => removeFolderFromList(data.folders, id));
+      removeFolderIds.forEach(id => removeFolderFromList(data.folders, id));
       data.bookmarks = data.bookmarks.filter(b =>
-        !bmIds.includes(b.id) && !allFolderIds.has(b.folderId));
-      if (currentFolderId !== null && allFolderIds.has(currentFolderId)) currentFolderId = null;
+        !bmIds.includes(b.id) && !affectedFolderIds.has(b.folderId));
+      // 内置根本身未被移除，停留在已清空的根目录时视图仍然有效
+      if (currentFolderId !== null && removeFolderIds.has(currentFolderId)) currentFolderId = null;
       exitMultiSelect();
       renderTree();
       selectFolder(currentFolderId);
