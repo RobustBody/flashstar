@@ -471,6 +471,52 @@ async function reloadFromBrowser() {
   }
 }
 
+/** 移动收藏夹保底：Edge/360 内核在 synced 根被清空到 0 时会把根从书签树整个摘除，
+ *  之后 Chrome 书签 API 无法再向它写入（create/move/update/get 全部报
+ *  "Can't find parent bookmark for id."），用户再也无法往移动收藏夹新增内容。
+ *  为保证根目录常驻，清空前先在 data 里补一条占位收藏（chrome://newtab/）。
+ *  仅在「快照里该根曾有内容（说明浏览器确实存在此根）且当前 data 已清空」时补，
+ *  避免在本就没有移动根的内核（如无同步账号）里插入必然失败的写入。 */
+const MOBILE_KEEPER_NAME = "chrome://newtab/";
+const MOBILE_KEEPER_URL = "chrome://newtab/";
+function ensureMobileRootKeeper(snap) {
+  const mob = browserRoots.find(r => r.folderType === "mobile");
+  if (!mob || mob.chromeId == null) return false;
+  const rootInternalId = mob.internalId;
+  //  Snap 中该根是否有内容（含直属收藏与子文件夹内的收藏）——判断浏览器里根是否真实存在
+  const snapRootHit = (snap.folders || []).find(f => f.id === rootInternalId);
+  const snapHasContent = !!snapRootHit && (
+    (snapRootHit.children && snapRootHit.children.length > 0)
+    || (snap.bookmarks || []).some(b => b.folderId === rootInternalId || isDescendantOf(b.folderId, snapRootHit, snap.folders))
+  );
+  if (!snapHasContent) return false;
+  // 当前 data 中该根下（含子文件夹）是否还有收藏/文件夹
+  const curRoot = findFolder(rootInternalId);
+  const curHasContent = !!curRoot && (
+    (curRoot.children && curRoot.children.length > 0)
+    || data.bookmarks.some(b => b.folderId === rootInternalId || isDescendantOf(b.folderId, curRoot, data.folders))
+  );
+  if (curHasContent) return false;
+  // 根将被清空：补一条占位，让差异同步只删除旧内容、不会把根删空
+  const id = genId(collectAllIds(), "bm");
+  data.bookmarks.push({ id, name: MOBILE_KEEPER_NAME, url: MOBILE_KEEPER_URL, folderId: rootInternalId, icon: "" });
+  const arr = getOrderArr(rootInternalId) || [];
+  arr.push(id);
+  return true;
+}
+/** folderId 是否属于 rootFolder 的子孙文件夹（不含自身） */
+function isDescendantOf(folderId, rootFolder, allFolders) {
+  if (!folderId || !rootFolder) return false;
+  const walk = (list) => {
+    for (const f of list || []) {
+      if (f.id === folderId) return true;
+      if (f.children && walk(f.children)) return true;
+    }
+    return false;
+  };
+  return walk(rootFolder.children);
+}
+
 /** 差异同步：把内存 data 写回浏览器收藏夹 */
 async function syncToBrowser() {
   if (!BM) return;
@@ -479,6 +525,7 @@ async function syncToBrowser() {
   syncing = true;
   selfSyncUntil = Date.now() + 1500; // 忽略自己写回触发的 onCreated/onChanged 等事件
   const snap = browserSnapshot || { folders: [], bookmarks: [] };
+  try { ensureMobileRootKeeper(snap); } catch (e) { console.warn("[mobile keeper] 保底失败", e); }
 
   const oldById = new Map(), oldParentOf = new Map();
   const indexOld = (list, parentId) => list.forEach(f => {
