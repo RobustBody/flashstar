@@ -487,14 +487,14 @@ function ensureMobileRootKeeper(snap) {
   const snapRootHit = (snap.folders || []).find(f => f.id === rootInternalId);
   const snapHasContent = !!snapRootHit && (
     (snapRootHit.children && snapRootHit.children.length > 0)
-    || (snap.bookmarks || []).some(b => b.folderId === rootInternalId || isDescendantOf(b.folderId, snapRootHit, snap.folders))
+    || (snap.bookmarks || []).some(b => b.folderId === rootInternalId || isFolderInTree(b.folderId, snapRootHit, snap.folders))
   );
   if (!snapHasContent) return false;
   // 当前 data 中该根下（含子文件夹）是否还有收藏/文件夹
   const curRoot = findFolder(rootInternalId);
   const curHasContent = !!curRoot && (
-    (curRoot.children && curRoot.children.length > 0)
-    || data.bookmarks.some(b => b.folderId === rootInternalId || isDescendantOf(b.folderId, curRoot, data.folders))
+    (curRoot.folder.children && curRoot.folder.children.length > 0)
+    || data.bookmarks.some(b => b.folderId === rootInternalId || isFolderInTree(b.folderId, curRoot.folder, data.folders))
   );
   if (curHasContent) return false;
   // 根将被清空：补一条占位，让差异同步只删除旧内容、不会把根删空
@@ -505,7 +505,7 @@ function ensureMobileRootKeeper(snap) {
   return true;
 }
 /** folderId 是否属于 rootFolder 的子孙文件夹（不含自身） */
-function isDescendantOf(folderId, rootFolder, allFolders) {
+function isFolderInTree(folderId, rootFolder, allFolders) {
   if (!folderId || !rootFolder) return false;
   const walk = (list) => {
     for (const f of list || []) {
