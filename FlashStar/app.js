@@ -1454,8 +1454,8 @@ function buildNode(folder, depth) {
     selectFolder(folder.id);
   });
 
-  // 双击目录名称：展开/折叠
-  name.addEventListener("dblclick", (e) => {
+  // 双击整行（目录名称及右侧空白）：展开/折叠
+  row.addEventListener("dblclick", (e) => {
     e.stopPropagation();
     toggleExpand();
   });
