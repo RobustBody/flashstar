@@ -566,6 +566,8 @@ body {
   display: flex; flex-direction: column; gap: 7px;
   font-size: 12px; color: var(--muted); line-height: 1.7;
 }
+.about-list a { color: var(--primary); text-decoration: underline; word-break: break-all; }
+.about-list a:hover { text-decoration: none; }
 
 /* ---------- 新增：根目录行 / 文件夹卡片 / 右键菜单 / 危险按钮 ---------- */
 .root-row { border-bottom: 1px dashed var(--border); border-radius: 6px 6px 0 0; margin-bottom: 4px; }
