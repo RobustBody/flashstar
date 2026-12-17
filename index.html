@@ -70,9 +70,6 @@
   .btn.afdian { color: #6d28d9; background: #fff; border: 1px solid #ddd6fe; }
   .btn.afdian:hover { background: #f5f3ff; }
   .btn img { width: 28px; height: 28px; border-radius: 6px; margin: -2px 0; }
-  /* 商店按钮单独开关：若只有一家上架，取消下一行注释并把 store-360 换成未上架那家的 class
-     （store-edge / store-360）。不要用 hidden 属性——.btn 的 display:inline-flex 会盖掉它。 */
-  /* .store-360 { display: none !important; } */
   .note { font-size: 13px; color: var(--muted); margin-top: 18px; }
 
   section { padding: 44px 0; }
@@ -325,7 +322,7 @@
     if (isNaN(d.getTime())) return '';
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
-  // 只保留「新增功能 / 体验优化 / 问题修复」等实质章节，去掉开头介绍、隐私说明与末尾安装方式（含主页/隐私/协议）
+  // 截取版本正文中的实质更新章节
   function trimBody(body) {
     var lines = String(body || '').split(/\r?\n/), out = [], started = false;
     for (var i = 0; i < lines.length; i++) {

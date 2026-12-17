@@ -4,34 +4,6 @@
  * Project: https://github.com/RobustBody
  * ============================================================ */
 
-/* ============================================================
-   数据结构（JS 对象维护，方便后续迭代）
-   ------------------------------------------------------------
-   data = {
-     folders: [            // 文件夹树（一级）
-       {
-         id: "work",
-         name: "工作",
-         children: [       // 二级
-           {
-             id: "work-proj",
-             name: "项目",
-             children: [   // 三级
-               { id: "work-proj-active", name: "进行中", children: [] },
-               { id: "work-proj-done",   name: "已完成", children: [] }
-             ]
-           },
-           { id: "work-tools", name: "常用工具", children: [] }
-         ]
-       },
-       ...
-     ],
-     bookmarks: [          // 收藏链接（每个条目带 folderId）
-       { id: "bm1", name: "腾讯", url: "https://www.qq.com", folderId: "life" },
-       ...
-     ]
-   }
-   ============================================================ */
 const data = {
   // 初始为空：页面打开时会自动从浏览器收藏夹读取真实数据。
   folders: [],
@@ -46,7 +18,6 @@ const data = {
    始终覆盖当前实际子节点（新增追加到末尾、删除移除、其余保持）。
    ============================================================ */
 const ROOT_ORDER_KEY = "__ROOT__";
-function orderKeyOf(folderId) { return folderId === null || folderId === undefined ? ROOT_ORDER_KEY : folderId; }
 function getOrderArr(folderId) {
   if (folderId === null || folderId === undefined) {
     if (!Array.isArray(data.rootOrder)) data.rootOrder = [];
@@ -100,29 +71,19 @@ function orderPlace(folderId, id, beforeId, before) {
   if (folderId === null || folderId === undefined) data.rootOrder = clean;
   else { const hit = findFolder(folderId); if (hit) hit.folder.childOrder = clean; }
 }
-/** 从所有顺序表中移除某 id（删除条目时用） */
-function orderRemoveId(id) {
-  if (Array.isArray(data.rootOrder)) data.rootOrder = data.rootOrder.filter(x => x !== id);
-  const walk = list => (list || []).forEach(f => {
-    if (Array.isArray(f.childOrder)) f.childOrder = f.childOrder.filter(x => x !== id);
-    walk(f.children);
-  });
-  walk(data.folders);
-}
-
 /* ============================================================
-   v3.0 浏览器收藏夹同步层（Manifest V3 / chrome.bookmarks）
+   浏览器收藏夹同步层（Manifest V3 / chrome.bookmarks）
    ------------------------------------------------------------
    - 扩展环境：打开页面自动读取浏览器收藏夹；所有改动差异同步写回。
    - 内部 id 与 Chrome id 分离：内部 id 稳定，现有业务逻辑无需改动。
    - 管理范围：浏览器「其他收藏夹」根节点下的全部内容。
-   - 直接双击 HTML（非扩展环境）：自动回退 localStorage，行为同 v2.3。
+   - 直接双击 HTML（非扩展环境）：自动回退 localStorage。
    ============================================================ */
 const BM_DIRECT = (typeof chrome !== "undefined" && chrome.bookmarks) ? chrome.bookmarks : null;
 
 /**
  * 部分浏览器内核只把 bookmarks 权限暴露给后台 service worker，
- * 扩展页面里 chrome.bookmarks 是 undefined。此时改为经后台代理调用，
+ * 扩展页面里 chrome.bookmarks 是 undefined。此时经后台代理调用，
  * 页面侧用法保持不变（bmCall 照旧）。
  */
 function createBmProxy() {
@@ -186,7 +147,7 @@ const internalToChrome = new Map(); // 内部 id -> Chrome 书签节点 id
 const chromeToInternal = new Map(); // Chrome id -> 内部 id
 const ROOT_LABELS = { bar: "收藏夹栏", other: "其他收藏夹", mobile: "移动收藏夹" };
 const ROOT_ORDER = ["bar", "other", "mobile"];
-/** 只适配三类浏览器，内置根目录别名严格限定为三组（中英文标题）：
+/** 内置根目录别名限定为三组（中英文标题）：
  *    收藏夹栏 / 收藏栏 / 书签栏                      → bar
  *    其他收藏 / 其他收藏夹 / 其他书签                → other
  *    手机收藏夹 / 移动收藏夹 / 移动设备书签           → mobile
@@ -210,7 +171,7 @@ function rootTypeFromTitle(title) {
 function rootTypeOf(root) {
   const titleType = rootTypeFromTitle(root.title || root.name);
   if (titleType) return titleType;
-  // 兼容 v4.9.11 及以前缓存里保存的旧类型名（bookmark_bar / synced）
+  // 兼容旧缓存中保存的类型名（bookmark_bar / synced）
   const ft = root.folderType === "bookmark_bar" ? "bar"
            : root.folderType === "synced" ? "mobile"
            : root.folderType;
@@ -233,7 +194,7 @@ let bookmarkWriteSupported = true;  // 运行时探测：部分浏览器不提�
 const LOCAL_EDIT_KEY = "bookmark-manager:local-edit:v1"; // 不支持写回时，把整理结果暂存在页面本地
 const CACHE_KEY = "bookmark-manager:cache:v1";           // 上次读取结果，用于新标签页秒开
 const PROBE_KEY = "bookmark-manager:write-probe:v1";     // 写入能力探测结果缓存（按 UA 记忆）
-const CURRENT_FOLDER_KEY = "bookmark-manager:current-folder:v2"; // 记住用户上次打开的目录（v2：弃用 v1 里初始化自动写入的错误记忆）
+const CURRENT_FOLDER_KEY = "bookmark-manager:current-folder:v2"; // 记住用户上次打开的目录
 let lastSyncError = "";                                  // 最近一次同步失败的原始信息，供诊断面板显示
 
 const ICON_STORAGE_KEY = "bookmark-manager:icon-map:v1";
@@ -471,7 +432,7 @@ async function reloadFromBrowser() {
   }
 }
 
-/** 移动收藏夹保底：Edge/360 内核在 synced 根被清空到 0 时会把根从书签树整个摘除，
+/** 移动收藏夹保底：部分浏览器内核在 synced 根被清空到 0 时会把根从书签树整个摘除，
  *  之后 Chrome 书签 API 无法再向它写入（create/move/update/get 全部报
  *  "Can't find parent bookmark for id."），用户再也无法往移动收藏夹新增内容。
  *  为保证根目录常驻，清空前先在 data 里补一条占位收藏（chrome://newtab/）。
@@ -667,10 +628,7 @@ let selectionAnchor = null;     // Shift 范围选择的锚点项 key（普通�
 /** 选中项 key */
 function itemKey(type, id) { return type + ":" + id; }
 function clearSelection() { selectedKeys.clear(); selectionAnchor = null; }
-/** 退出多选模式：关闭开关、清空勾选。批量操作成功后调用——此前只清勾选却保留
- *  multiSelectMode=true，勾选框仍在但已无选中项，用户以为回到普通模式，点击卡片却
- *  被 buildFolderCard 里的 `if (multiSelectMode) return` 拦住，表现为"用一段时间后
- *  右侧无法点击进入文件夹"。 */
+/** 退出多选模式：关闭开关并清空勾选，批量操作成功后调用。 */
 function exitMultiSelect() {
   multiSelectMode = false;
   clearSelection();
@@ -800,7 +758,7 @@ function countBookmarks(folderId) {
    存储内容：{ version, updatedAt, folders, bookmarks }
    - save()      ：改名/改链接/删除/拖拽归类/新增/导入 之后统一调用
                    （这些调用点在代码里本来就有，接上就能真正落盘）
-   - loadState() ：启动时读取本地数据；没有就用空数据（示例数据已清除）
+   - loadState() ：启动时读取本地数据；没有就用空数据
    注意：同一台电脑 + 同一个浏览器 + 同一个文件路径才会读到同一份数据；
         清浏览器缓存 / 换浏览器 / 换目录 都会看不到已保存内容，
         重要数据请先用顶部「导出」备份成 .html。
@@ -869,7 +827,7 @@ function hideCompatBanner() {
 /**
  * 运行时探测能否写入浏览器书签：新建一个临时文件夹再删除。
  * 此代码针对无法同步收藏夹的浏览器：部分内核的书签写入接口不可用，
- * 命中后改为「本地整理模式」，避免每次操作都弹同步失败。
+ * 命中后切换到「本地整理模式」，避免每次操作都弹同步失败。
  */
 async function probeBookmarkWrite() {
   if (!BM || !ROOT_CHROME_ID) return bookmarkWriteSupported;
@@ -946,7 +904,7 @@ async function retryBrowserSync() {
 
 
 /* ============================================================
-   v4.10 备份与回退（IndexedDB，零权限、存本机、容量远大于 localStorage）
+   备份与回退（IndexedDB，零权限、存本机、容量远大于 localStorage）
    ------------------------------------------------------------
    - 浏览器会话内首次打开页面自动存一条「全量备份」（刷新不重复存，关闭浏览器再开才存）；
    - 每次 save()（增删改/拖拽/导入/批量）自动存一条「增量快照」；
@@ -1223,7 +1181,7 @@ function save() {
     });
     return;
   }
-  // 非扩展环境（直接双击 HTML）：回退到 localStorage，保持与 v2.3 一致
+  // 非扩展环境（直接双击 HTML）：回退到 localStorage
   const now = new Date();
   const payload = JSON.stringify({
     version: 1,
@@ -1487,7 +1445,7 @@ function selectFolder(folderId, persist = true) {
 /**
  * 当前目录下要展示的内容：子文件夹 + 收藏链接（文件夹在前）
  * 有搜索词时：递归搜索当前目录（根目录=全部）下的文件夹名称、收藏名称与 URL，
- * 并用 path 字段标注所在目录；无搜索词时保持原来的"仅直接子项"行为。
+ * 并用 path 字段标注所在目录；无搜索词时仅取直接子项。
  */
 function currentItems() {
   const kw = searchKeyword.trim().toLowerCase();
@@ -1851,9 +1809,7 @@ function buildBookmarkItem(bm, path = "") {
 let pendingConfirm = null;
 let pendingCancel = null;   // 取消回调（供 Promise 版确认框使用）
 
-/** 单个删除的「首次确认」是否已展示过（持久化）。
- *  v4.9.20 修正：降频的是删除确认框本身——首次弹确认框，之后单个删除直接执行；
- *  静默备份每次都做，批量删除与删除文件夹的确认框不受影响。 */
+/** 单个删除的「首次确认」是否已展示过（持久化）：首次弹确认框，之后单个删除直接执行。 */
 const DELETE_TIP_SHOWN_KEY = "bookmark-manager:delete-tip-shown:v1";
 function isDeleteTipShown() {
   try { return localStorage.getItem(DELETE_TIP_SHOWN_KEY) === "1"; } catch (e) { return false; }
@@ -1985,7 +1941,6 @@ function startInlineEdit(el, field, bm) {
 
   // 编辑期间临时关闭祖先的可拖拽性：draggable 祖先会抢走 input 内的鼠标拖选，
   // 在窄卡片里尤其明显（dragstart 由祖先直接发出，input 上的 mousedown 拦不住）。
-  // startFolderRename 早有同类处理，这里此前遗漏——补齐以统一两处编辑框行为。
   const dragOwners = [];
   for (let p = input.parentElement || el.parentElement; p; p = p.parentElement) {
     if (p.draggable) { dragOwners.push(p); p.draggable = false; }
@@ -2201,10 +2156,8 @@ async function reorderFolder(folderId, targetId, before) {
     else targetList.splice(before ? idx : idx + 1, 0, folder);
   }
 
-  // 顺序表同步：左侧树按 children 数组渲染（所以视图立刻变了），但右侧显示与写回
-  // 浏览器都走 childOrder/rootOrder 顺序表。此前只动 children、不动顺序表，导致
-  // 拖动后视图有变化、浏览器没写回、刷新后又变回原顺序。跨层级时先从源父目录顺序表
-  // 移除，再插到目标父目录顺序表的目标项前/后（语义与上面的 children splice 一致）。
+  // 顺序表同步：左侧树按 children 数组渲染，右侧显示与写回浏览器走 childOrder/rootOrder。
+  // 跨层级时先从源父目录顺序表移除，再插到目标父目录顺序表的目标项前/后（与 children splice 语义一致）。
   const clearFromSource = parentId => {
     const arr = getOrderArr(parentId);
     if (!arr) return;
@@ -2265,11 +2218,8 @@ async function reorderInList(dragId, dragType, targetId, before) {
 async function performDrop(targetId) {
   targetId = effectiveTargetId(targetId);
   if (!dragData || !isValidDropTarget(targetId)) return false;
-  // 本函数是 async，但两个 drop 事件处理器都是 fire-and-forget 调用（不 await），
-  // 返回后立即 clearDragState() 把全局 dragData/dragBatch 清空。批量分支要等
-  // await backupBefore 之后才读到 dragBatch，此时已是 null → forEach 抛异常、整组静默失败。
-  // 单个分支因 moveXxxTo(dragData.id, ...) 的参数在 await 之前就求值才幸免。
-  // 修复：在第一个 await 之前把状态快照到局部变量，后续一律用局部副本。
+  // 两个 drop 处理器不 await 本函数，返回后即清空全局 dragData/dragBatch；
+  // 因此在第一个 await 之前把状态快照到局部变量，后续一律用局部副本。
   const batch = dragBatch ? dragBatch.slice() : null;
   const drag = dragData;
   let ok = false;
@@ -2301,11 +2251,6 @@ async function performDrop(targetId) {
 
   clearDragState();
   return ok;
-}
-
-function highlightDrop(el) {
-  clearDropHighlights();
-  if (el) el.classList.add("drop-target");
 }
 
 // 右侧：拖起收藏卡片或文件夹卡片
@@ -2521,7 +2466,7 @@ pinBtn.addEventListener("click", () => {
   setSidebarPinned(!pinBtn.classList.contains("pinned"));
 });
 
-// 初始为固定态：用新版渐变图钉图标覆盖 HTML 里硬编码的旧图标
+// 初始为固定态：用渐变图钉图标覆盖 HTML 里的占位图标
 pinBtn.innerHTML = ICONS.pin;
 
 // 自动隐藏模式：鼠标移到最左边缘热区 → 滑出侧边栏
@@ -2595,7 +2540,7 @@ $("#searchClear").addEventListener("click", () => {
        <DT><H3>子文件夹</H3>
        <DL><p>…</DL><p>
      </DL><p>
-   导入策略（v4.1）：顶层目录名映射内置根目录（收藏夹栏 / 其他收藏夹 / 移动收藏夹），
+   导入策略：顶层目录名映射内置根目录（收藏夹栏 / 其他收藏夹 / 移动收藏夹），
    内容一律追加到目标目录末尾；同级同名文件夹合并，链接仅在「同一落点文件夹下浏览器已有相同 URL」时去重；
    只追加，不删除或改动任何现有数据。
    ============================================================ */
@@ -2619,7 +2564,7 @@ function genId(ids, prefix) {
   return id;
 }
 
-/** 导入顶层标题命中内置根目录类型：与浏览器根识别共用 ROOT_ALIASES，不再另设别名表 */
+/** 导入顶层标题命中内置根目录类型：与浏览器根识别共用 ROOT_ALIASES */
 function importRootType(title) {
   return rootTypeFromTitle(title);
 }
@@ -3013,7 +2958,7 @@ async function saveExport(name) {
 }
 
 $("#btnExport").addEventListener("click", async () => {
-  // 不再弹命名弹窗：直接调系统保存窗口（选位置 + 编辑文件名）
+  // 直接调系统保存窗口选位置并编辑文件名
   const name = `bookmarks-${new Date().toISOString().slice(0, 10)}.html`;
   const ok = await saveExport(name);
   if (!ok) return; // 用户取消了保存
@@ -3110,7 +3055,7 @@ applyFooterAlways(readSettingFooterAlways());
 
 
 /* ============================================================
-   v4.10 备份/回退面板事件
+   备份/回退面板事件
    ============================================================ */
 $("#btnBackup").addEventListener("click", () => {
   $("#backupModal").classList.add("show");
@@ -3313,8 +3258,7 @@ function startFolderRename(folderId, area = "tree") {
   targetEl.parentNode.insertBefore(input, targetEl);
   // 编辑期间临时关闭祖先的可拖拽性：右侧文件夹卡片是 draggable，在输入框里拖选文字
   // 会被浏览器当成拖动文件夹（dragstart 由 draggable 祖先直接发出，input 上的
-  // mousedown/click stopPropagation 拦不住）。收藏条目的 startInlineEdit 早有同类处理，
-  // 这里此前遗漏。左树编辑时 input 的祖先无 draggable，不受影响。
+  // mousedown/click stopPropagation 拦不住）。左树编辑时 input 的祖先无 draggable，不受影响。
   const dragOwners = [];
   for (let p = input.parentElement; p; p = p.parentElement) {
     if (p.draggable) { dragOwners.push(p); p.draggable = false; }
@@ -3598,7 +3542,7 @@ function buildMoveTree() {
   const wrap = $("#moveTree");
   wrap.innerHTML = "";
   moveTargetId = null; // 默认选中根目录
-  // 所有文件夹都允许点击选中；非法目标（自身/后代）在确认时自动跳过，不再置灰
+  // 所有文件夹都允许点击选中；非法目标（自身/后代）在确认时自动跳过
 
 
   // 根目录行（始终可选）
@@ -3795,7 +3739,7 @@ async function init() {
   // 尽早恢复列数（唯一入口，在任何渲染前生效，避免刷新后先按默认值渲染再跳变）
   restoreGridCols();
   // 首帧预判：若已缓存「不可写」结论（UA 一致），同步套用只读 UI。
-  // 不支持写入的浏览器探测结论稳定，刷新首帧即显示提示条与「仅本地保存」，不再先消失再出现。
+  // 不支持写入的浏览器探测结论稳定，刷新首帧即显示提示条与「仅本地保存」。
   if (BM) {
     const _probe = readProbeCache();
     if (_probe && _probe.ua === navigator.userAgent && _probe.ok === false) {
@@ -3818,7 +3762,7 @@ async function init() {
       normalizeOrder();
       // 恢复根目录元数据，使缓存帧与真实帧用同一个「收藏夹栏」id，避免先根目录后收藏夹栏
       if (Array.isArray(cache.browserRoots) && cache.browserRoots.length && !browserRoots.length) {
-        // 缓存里的 folderType 可能是旧代码在部分内核下算错的 custom，恢复时用新逻辑重新归一化
+        // 缓存里的 folderType 可能失准，恢复时重新归一化
         browserRoots = cache.browserRoots.map(r => ({ ...r, folderType: rootTypeOf(r) }));
       }
       browserSnapshot = snapshotNow();
