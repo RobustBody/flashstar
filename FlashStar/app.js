@@ -2632,9 +2632,9 @@ function importRootType(title) {
 /** 点击「增量导入」时先弹出的目录对应确认文案（只列别名，不点名具体浏览器） */
 const IMPORT_CONFIRM_TEXT = [
   "增量导入在不同浏览器的目录对应如下：",
-  "收藏夹栏== 收藏栏 == 书签栏",
-  "其他收藏 ==其它收藏 ==其他收藏夹== 其他书签",
-  "手机收藏夹 ==移动收藏夹 == 移动设备书签"
+  "收藏夹栏 == 收藏栏 == 书签栏",
+  "其它收藏 == 其他收藏夹 == 其他书签",
+  "手机收藏夹 == 移动收藏夹 == 移动设备书签"
 ].join("\n");
 
 /** 取内置根目录对应的 folder 对象（扩展环境外返回 null）。
@@ -3890,3 +3890,56 @@ async function init() {
   if (!BM && !restored) save();
 }
 init();
+
+/* 演示模式：读不到版本号时注入角标、中央大字与演示数据导入；读到版本号则直接返回。
+   本方法纯增量——注释掉调用后，正常模式的版本号与全部功能仍由本体代码独立完成。 */
+function initDemoMode() {
+  if (IS_EXTENSION && chrome.runtime.getManifest && chrome.runtime.getManifest().version) return;
+  const badgeEl = document.querySelector(".badge");
+  if (badgeEl) badgeEl.textContent = "演示模式";
+
+  const contentEl = document.querySelector("#content");
+  if (!contentEl) return;
+  contentEl.style.position = "relative";
+  const hint = document.createElement("div");
+  hint.id = "demoHint";
+  hint.innerHTML = '当前为演示模式，点击<span id="demoGenData" style="color:var(--primary);text-decoration:underline;cursor:pointer;pointer-events:auto;">[生成演示数据]</span>进行体验'
+    + '<br>或右上角点击[增量导入]按钮，导入自己的数据进行整理，并导出';
+  hint.style.cssText = "position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(940px,92%);text-align:center;color:#9aa0aa;font-size:22px;font-weight:400;line-height:1.8;pointer-events:none;z-index:1;";
+  contentEl.appendChild(hint);
+
+  hint.querySelector("#demoGenData").addEventListener("click", async () => {
+    try {
+      const resp = await fetch(encodeURI("../bookmarks_demo.html"), { cache: "no-store" });
+      if (!resp || !resp.ok) throw new Error("HTTP " + (resp && resp.status));
+      const html = await resp.text();
+      const result = importBookmarks(html, null);
+      normalizeOrder();
+      renderTree();
+      clearSelection();
+      selectFolder(currentFolderId);
+      save();
+      if (result.folders || result.bookmarks) {
+        const dup = result.skipped ? `，跳过 ${result.skipped} 条重复链接` : "";
+        alert(`演示数据已生成：新增 ${result.bookmarks} 条收藏、${result.folders} 个文件夹${dup}`);
+      } else if (result.skipped) {
+        alert(`演示数据已存在：${result.skipped} 条链接已在收藏中，未重复添加`);
+      } else {
+        alert("未解析到演示数据（../bookmarks_demo.html 可能不存在或格式异常）");
+      }
+    } catch (e) {
+      alert("生成演示数据失败：" + (e && e.message ? e.message : e));
+    }
+  });
+
+  // 有收藏时隐藏大字并让空提示归位，无收藏时隐藏空提示、只显示大字
+  const emptyTip = document.querySelector("#emptyTip");
+  const syncHint = () => {
+    const hasData = data.folders.length > 0 || data.bookmarks.length > 0;
+    hint.style.display = hasData ? "none" : "block";
+    if (emptyTip) emptyTip.style.display = (!hasData && emptyTip.style.display === "flex") ? "none" : emptyTip.style.display;
+  };
+  new MutationObserver(syncHint).observe(document.querySelector("#bookmarkList"), { childList: true });
+  syncHint();
+}
+initDemoMode();

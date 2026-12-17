@@ -58,6 +58,16 @@
   .hero h1 span { color: var(--brand); }
   .hero .tag { font-size: 19px; color: var(--muted); font-weight: 500; }
   .hero .desc { max-width: 620px; margin: 18px auto 0; color: var(--muted); font-size: 15px; }
+  .demo-card {
+    max-width: 660px; margin: 30px auto 0; padding: 26px 30px;
+    background: linear-gradient(135deg, var(--card), #f0fdf4);
+    border: 1px solid #86efac; border-radius: 18px;
+    box-shadow: 0 10px 30px rgba(74,222,128,.12);
+  }
+  .demo-card-tag { display: inline-block; font-size: 12px; font-weight: 600; color: #15803d; background: #f0fdf4; border: 1px solid #86efac; padding: 3px 12px; border-radius: 999px; margin-bottom: 12px; }
+  .demo-card-note { font-size: 13px; color: var(--muted); line-height: 1.8; }
+  .demo-card-note strong { color: var(--ink); font-weight: 700; }
+  .demo-card .btn { margin-top: 18px; }
   .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin-top: 30px; }
   .btn {
     display: inline-flex; align-items: center; gap: 8px;
@@ -67,6 +77,9 @@
   .btn:hover { transform: translateY(-2px); }
   .btn.primary { color: #fff; background: linear-gradient(135deg, var(--brand), var(--brand2)); box-shadow: 0 8px 20px rgba(79,70,229,.25); }
   .btn.ghost { color: var(--brand); background: var(--card); border: 1px solid var(--line); }
+  .btn.try { color: #14532d; background: linear-gradient(135deg, #86efac, #4ade80); box-shadow: 0 8px 20px rgba(74,222,128,.25); padding-left: 21.6px; padding-right: 21.6px; line-height: 27.5px; }
+  .cta.pending-release .store-edge, .cta.pending-release .ghost { min-width: 161px; justify-content: center; }
+  .btn.try .try-arrow { width: 26px; height: 26px; flex: 0 0 auto; }
   .btn.afdian { color: #6d28d9; background: #fff; border: 1px solid #ddd6fe; }
   .btn.afdian:hover { background: #f5f3ff; }
   .btn img { width: 28px; height: 28px; border-radius: 6px; margin: -2px 0; }
@@ -189,12 +202,17 @@
     <img class="logo" src="assets/logo300.png" alt="FlashStar 徽标">
     <h1>FlashStar <span>· 闪电星</span></h1>
     <p class="tag">轻松整理浏览器收藏夹</p>
-    <p class="desc">拖拽排序、单击快速编辑、即时搜索、一键导出备份。打开扩展即可直接整理浏览器里现有的收藏夹，无需先导入，也不改动你的收藏数据。不联网、不上传、不含统计与广告。</p>
+    <p class="desc">拖拽排序、单击快速编辑、即时搜索、一键导出备份。打开扩展即可整理浏览器中现有收藏，整理结果实时同步到浏览器中，操作自动备份，每步都可回退。不联网、不上传、不含统计与广告。</p>
     <p class="desc pending-release">FlashStar 已在应用市场上架，点击对应按钮前往商店安装。也可从 GitHub Releases 下载后以开发者模式加载。</p>
     <div class="cta pending-release">
       <a class="btn primary store-edge" href="https://microsoftedge.microsoft.com/addons/detail/jgpgifglihobmahancjbcaninjnhkapo">Edge 加载项商店</a>
       <a class="btn primary store-360" href="https://ext.se.360.cn/#/extension-detail?id=fnecidhglhpiigckakojofbjmopjppnn">360 应用市场</a>
       <a class="btn ghost" href="https://github.com/RobustBody/flashstar/releases/latest">前往 GitHub</a>
+    </div>
+    <div class="demo-card">
+      <span class="demo-card-tag">免安装 · 直接体验</span>
+      <p class="demo-card-note">在线体验为纯网页，可直接体验扩展的所有功能，也可当作在线的收藏夹整理工具（需手动导入收藏夹文件）；<strong>在线版</strong>无法读取浏览器的收藏夹数据，整理结果只存在当前页面的<strong>本地存储中</strong>，不会同步到浏览器的收藏夹内，整理好的结果<strong>需手动导出</strong>。</p>
+      <a class="btn try" href="FlashStar/FlashStar.html">在线体验 <svg class="try-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="18" y2="12"/><polyline points="14 5 21 12 14 19"/></svg></a>
     </div>
   </div>
 
