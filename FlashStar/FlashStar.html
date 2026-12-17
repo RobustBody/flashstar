@@ -220,7 +220,7 @@
 
   <!-- ================= 设置弹窗 ================= -->
   <div class="modal-overlay" id="settingsModal">
-    <div class="confirm-modal">
+    <div class="confirm-modal" style="width:460px;">
       <div class="modal-title">设置</div>
       <div class="modal-body">
         <label class="setting-item">
@@ -231,6 +231,7 @@
           </span>
         </label>
         <div class="modal-tip">仅在上述无法同步的浏览器中勾选；能正常同步的浏览器保持关闭即可，避免每次导出都多开一个标签页。</div>
+        <div style="border-top:1px solid var(--border);margin:4px 0 16px;"></div>
         <label class="setting-item">
           <input type="checkbox" id="settingFooterAlways">
           <span class="setting-text-wrap">
@@ -238,6 +239,13 @@
             <span class="setting-sub">勾选后底部操作提示始终显示；取消勾选则不显示。也可直接点提示最右侧「×」隐藏。</span>
           </span>
         </label>
+        <div style="border-top:1px solid var(--border);margin:4px 0 16px;"></div>
+        <div class="update-check" style="margin-bottom:14px;">
+          <div style="font-size:13px;color:var(--text);line-height:1.5;">检查更新：</div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.5;">当前版本号：<span id="settingVersion">v4.12.1</span></div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.5;">请手动访问下方链接，确认是否有新版本</div>
+          <div style="font-size:12px;line-height:1.5;margin-top:3px;"><a href="https://github.com/RobustBody/flashstar/releases/latest" target="_blank" style="color:var(--primary);text-decoration:underline;word-break:break-all;">https://github.com/RobustBody/flashstar/releases/latest</a></div>
+        </div>
         <details class="usage-cheatsheet">
           <summary>操作速查（展开查看）</summary>
           <div class="usage-list">

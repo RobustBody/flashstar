@@ -116,6 +116,8 @@ if (IS_EXTENSION && chrome.runtime.getManifest && chrome.runtime.getManifest().v
   document.title = `FlashStar·闪电星 - 浏览器收藏夹整理工具 v${APP_VERSION}`;
   const badgeEl = document.querySelector(".badge");
   if (badgeEl) badgeEl.textContent = `v${APP_VERSION}`;
+  const settingVersionEl = document.getElementById("settingVersion");
+  if (settingVersionEl) settingVersionEl.textContent = `v${APP_VERSION}`;
 }
 
 /**
