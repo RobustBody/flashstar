@@ -627,7 +627,7 @@ body {
   transition: border-color 0.15s;
 }
 .head-search:focus-within { border-color: var(--primary); }
-/* 图标用内联 SVG，不依赖各浏览器的 emoji 字体（部分内核会缺失） */
+/* 搜索图标由脚本统一注入（Emoji 优先，否则 SVG）；尺寸与下方 Emoji/SVG 规则共用 */
 .head-search .search-icon {
   flex: 0 0 auto;
   display: inline-flex;
@@ -740,6 +740,17 @@ select.modal-input { appearance: auto; cursor: pointer; }
 .bm-icon-fallback svg { width: 24px; height: 24px; display: block; }
 .pin-btn { padding: 0; }
 .pin-btn svg { width: 15px; height: 15px; display: block; }
+
+/* Emoji 图标模式：检测通过时由脚本加到 <html>，未通过则维持上面的 SVG 尺寸规则。
+   不显式指定 Emoji 字体栈——图标继承页面默认字体，与 app.js 的检测条件一致；
+   部分内核强行指定 Emoji 字体只会画出单色异形符号，故检测不过时一律用 SVG。 */
+.emoji-icons .icon-folder,
+.emoji-icons .tree-ico,
+.emoji-icons .pin-btn { font-size: 15px; line-height: 1; }
+.emoji-icons .folder-card .folder-emoji { font-size: 20px; }
+.emoji-icons .bm-icon-fallback { font-size: 24px; }
+.emoji-icons .head-search .search-icon { font-size: 15px; }
+.emoji-icons .pin-btn.pin-off { filter: grayscale(1); opacity: .55; }
 
 /* ---------- 保存状态：警告色（本地整理模式） ---------- */
 .app-header .save-state.warn { color: #b7791f; }

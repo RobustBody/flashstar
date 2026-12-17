@@ -109,7 +109,23 @@ function createBmProxy() {
 const BM = BM_DIRECT || (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id ? createBmProxy() : null);
 const IS_EXTENSION = !!BM;
 
-/* 兼容未内置彩色 Emoji 字体的内核：统一用内联 SVG 图标，不依赖系统字体 */
+/**
+ * 图标方案：优先用彩色 Emoji，当前内核渲染不了时才回退内联 SVG。
+ * 检测方式：离屏 canvas 分别绘制一个 Emoji 和一个必然显示为豆腐块的未定义字符，
+ * 像素有内容且与豆腐块不同，就认定该内核的 Emoji 字形可用。
+ */
+const ICON_EMOJI = {
+  book: "📖",
+  folder: "📁",
+  folderVirtual: "🗂️",
+  home: "🏠",
+  globe: "🌐",
+  pin: "📌",
+  pinOff: "📌",
+  search: "🔍"
+  // searchClear 无合适 Emoji，保持 SVG（iconHtml 会在无 Emoji 映射时回退）
+};
+/* 内联 SVG 作为回退：不依赖系统字体，兼容未内置彩色 Emoji 字体的内核 */
 const ICONS = {
   book: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#2f80ed" d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path fill="#fff" d="M8 8h7v2H8zm0 4h7v2H8z"/></svg>`,
   folder: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#f5b301" d="M2 6.5A1.5 1.5 0 0 1 3.5 5h5.2l1.8 2h10A1.5 1.5 0 0 1 22 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 17.5z"/><path fill="#ffd257" d="M2 9.5h20v8A1.5 1.5 0 0 1 20.5 19h-17A1.5 1.5 0 0 1 2 17.5z"/></svg>`,
@@ -117,9 +133,55 @@ const ICONS = {
   home: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#e67e22" d="M12 2 2 11h3v9h6v-6h2v6h6v-9h3z"/></svg>`,
   globe: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="#e8edf3" stroke="#9aa7b4" stroke-width="1.4"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" fill="none" stroke="#9aa7b4" stroke-width="1.2"/></svg>`,
   pin: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#e74c3c" d="M9 2h6l-1 6 4 4v2H6v-2l4-4z"/><path d="M12 14v8" stroke="#c0392b" stroke-width="2" stroke-linecap="round"/></svg>`,
-  pinOff: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#9aa7b4" d="M9 2h6l-1 6 4 4v2H6v-2l4-4z"/><path d="M12 14v8" stroke="#7f8c8d" stroke-width="2" stroke-linecap="round"/></svg>`
+  pinOff: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#9aa7b4" d="M9 2h6l-1 6 4 4v2H6v-2l4-4z"/><path d="M12 14v8" stroke="#7f8c8d" stroke-width="2" stroke-linecap="round"/></svg>`,
+  search: `<svg viewBox="0 0 24 24"><defs><linearGradient id="bmSrch" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8ec9ff"/><stop offset="1" stop-color="#4a9df0"/></linearGradient></defs><circle cx="10.5" cy="10.5" r="6.3" fill="none" stroke="url(#bmSrch)" stroke-width="2.4"/><circle cx="10.5" cy="10.5" r="6.3" fill="none" stroke="#2f6db5" stroke-width="3.8" opacity="0.25"/><path d="M15.6 15.6 21 21" stroke="#5a6b7d" stroke-width="3.6" stroke-linecap="round"/><path d="M15.6 15.6 20.4 20.4" stroke="#8a97a5" stroke-width="2" stroke-linecap="round"/></svg>`,
+  searchClear: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`
 };
-function folderIconSvg(virtual) { return virtual ? ICONS.folderVirtual : ICONS.folder; }
+/**
+ * 检测当前内核能否在页面默认字体栈下渲染出彩色 Emoji。
+ * 关键：必须用页面默认字体栈检测，与图标 DOM 的实际渲染条件完全一致——
+ * 不能显式指定 Emoji 字体。部分内核（如 360 极速浏览器 X）强行指定 Emoji 字体后
+ * 只能画出单色异形符号，并非真正的彩色 Emoji；用默认字体栈检测就画不出彩色，
+ * 从而正确回退 SVG。Edge/Chrome 默认字体栈能自动回退到彩色 Emoji，检测通过。
+ */
+function detectEmojiSupport() {
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 32;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return false;
+    // 页面默认字体栈（与 body 一致），不额外指定 Emoji 字体
+    const pageFont = getComputedStyle(document.body).fontFamily || "sans-serif";
+    ctx.clearRect(0, 0, 32, 32);
+    ctx.font = "20px " + pageFont;
+    ctx.textBaseline = "top";
+    ctx.fillText("🔴", 2, 2); // 纯色红圆：彩色 Emoji 有大量彩色像素，单色符号/方块几乎没有
+    const d = ctx.getImageData(0, 0, 32, 32).data;
+    let colored = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] > 8) {
+        const mx = Math.max(d[i], d[i + 1], d[i + 2]);
+        const mn = Math.min(d[i], d[i + 1], d[i + 2]);
+        if (mx - mn > 24) colored++;
+      }
+    }
+    return colored >= 12;
+  } catch (e) { return false; } // 内核不支持 canvas / getImageData 时回退 SVG
+}
+const USE_EMOJI = detectEmojiSupport();
+document.documentElement.classList.add(USE_EMOJI ? "emoji-icons" : "svg-icons");
+
+/** 统一取图标内容：有 Emoji 映射且内核支持则返回字符，否则返回内联 SVG */
+function iconHtml(name) {
+  return (USE_EMOJI && ICON_EMOJI[name]) || ICONS[name];
+}
+function folderIcon(virtual) { return iconHtml(virtual ? "folderVirtual" : "folder"); }
+
+// 搜索框图标统一由脚本注入（Emoji 优先，清除按钮无 Emoji 映射则回退 SVG）
+const searchIconEl = document.querySelector(".head-search .search-icon");
+if (searchIconEl) searchIconEl.innerHTML = iconHtml("search");
+const searchClearEl = document.getElementById("searchClear");
+if (searchClearEl) searchClearEl.innerHTML = iconHtml("searchClear");
 
 /**
  * 统一调用 chrome.bookmarks：同时兼容 Promise 版和旧内核的 callback 版。
@@ -1297,7 +1359,7 @@ function renderTree() {
   rootArrow.className = "arrow";
   const rootIcon = document.createElement("span");
   rootIcon.className = "icon-folder";
-  rootIcon.innerHTML = ICONS.home;
+  rootIcon.innerHTML = iconHtml("home");
   const rootName = document.createElement("span");
   rootName.className = "node-name";
   rootName.textContent = "收藏夹（根目录）";
@@ -1347,7 +1409,7 @@ function buildNode(folder, depth) {
   // 文件夹图标 + 名称
   const icon = document.createElement("span");
   icon.className = "icon-folder";
-  icon.innerHTML = folderIconSvg(folder.virtualRoot);
+  icon.innerHTML = folderIcon(folder.virtualRoot);
   row.appendChild(icon);
 
   const name = document.createElement("span");
@@ -1611,7 +1673,7 @@ function buildFolderCard(folder, path = "") {
 
   const icon = document.createElement("span");
   icon.className = "folder-emoji";
-  icon.innerHTML = folderIconSvg(folder.virtualRoot);
+  icon.innerHTML = folderIcon(folder.virtualRoot);
   li.appendChild(icon);
 
   const text = document.createElement("div");
@@ -1682,7 +1744,7 @@ function makeBookmarkIcon(bm) {
   const fallback = () => {
     const span = document.createElement("span");
     span.className = "bm-icon bm-icon-fallback";
-    span.innerHTML = ICONS.globe;
+    span.innerHTML = iconHtml("globe");
     span.title = "该收藏未包含图标";
     return span;
   };
@@ -2456,7 +2518,8 @@ function setSidebarPinned(pinned) {
   appMainEl.classList.toggle("sidebar-collapsed", !pinned); // 取消固定 = 自动隐藏模式
   sidebarEl.classList.remove("peek");                       // 复位临时显示
   pinBtn.classList.toggle("pinned", pinned);
-  pinBtn.innerHTML = pinned ? ICONS.pin : ICONS.pinOff;
+  pinBtn.classList.toggle("pin-off", !pinned);           // Emoji 模式下用灰度区分未固定态
+  pinBtn.innerHTML = pinned ? iconHtml("pin") : iconHtml("pinOff");
   pinBtn.title = pinned
     ? "已固定目录树栏，点击可取消固定（改为悬停显示）"
     : "已取消固定，鼠标移到最左边缘可显示目录树栏；点击可重新固定";
@@ -2467,7 +2530,7 @@ pinBtn.addEventListener("click", () => {
 });
 
 // 初始为固定态：用渐变图钉图标覆盖 HTML 里的占位图标
-pinBtn.innerHTML = ICONS.pin;
+pinBtn.innerHTML = iconHtml("pin");
 
 // 自动隐藏模式：鼠标移到最左边缘热区 → 滑出侧边栏
 sidebarEdge.addEventListener("mouseenter", () => {
@@ -3553,7 +3616,7 @@ function buildMoveTree() {
   rootArrow.textContent = "▶";
   const rootIco = document.createElement("span");
   rootIco.className = "tree-ico";
-  rootIco.innerHTML = ICONS.home;
+  rootIco.innerHTML = iconHtml("home");
   const rootLabel = document.createElement("span");
   rootLabel.textContent = "收藏夹（根目录）";
   rootRow.append(rootArrow, rootIco, rootLabel);
@@ -3585,7 +3648,7 @@ function buildMoveTree() {
 
     const ico = document.createElement("span");
     ico.className = "tree-ico";
-    ico.innerHTML = folderIconSvg(folder.virtualRoot);
+    ico.innerHTML = folderIcon(folder.virtualRoot);
     const label = document.createElement("span");
     label.textContent = folder.name;
     row.append(arrow, ico, label);
