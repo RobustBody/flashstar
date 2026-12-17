@@ -3893,12 +3893,14 @@ async function init() {
 }
 init();
 
-/* 演示模式：读不到版本号时注入角标、中央大字与演示数据导入；读到版本号则直接返回。
+/* 演示模式：读不到版本号时注入角标、设置里的版本号、中央大字与演示数据导入；读到版本号则直接返回。
    本方法纯增量——注释掉调用后，正常模式的版本号与全部功能仍由本体代码独立完成。 */
 function initDemoMode() {
   if (IS_EXTENSION && chrome.runtime.getManifest && chrome.runtime.getManifest().version) return;
   const badgeEl = document.querySelector(".badge");
   if (badgeEl) badgeEl.textContent = "演示模式";
+  const settingVersionEl = document.getElementById("settingVersion");
+  if (settingVersionEl) settingVersionEl.textContent = "演示模式";
 
   const contentEl = document.querySelector("#content");
   if (!contentEl) return;
