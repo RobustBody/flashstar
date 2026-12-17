@@ -85,6 +85,27 @@
   .btn img { width: 28px; height: 28px; border-radius: 6px; margin: -2px 0; }
   .note { font-size: 13px; color: var(--muted); margin-top: 18px; }
 
+  .dl-modal-mask {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(15,18,30,.5);
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  .dl-modal {
+    width: 100%; max-width: 460px;
+    background: var(--card); border-radius: 18px;
+    box-shadow: 0 24px 60px rgba(15,18,30,.25);
+    padding: 30px 32px 26px;
+  }
+  .dl-modal h3 { font-size: 20px; margin-bottom: 6px; }
+  .dl-modal .lead { font-size: 14px; color: var(--muted); margin-bottom: 18px; }
+  .dl-modal ol { margin: 0; padding-left: 22px; }
+  .dl-modal li { font-size: 15px; line-height: 1.9; }
+  .dl-modal a { color: var(--brand); text-decoration: underline; word-break: break-all; }
+  .dl-modal .copy-ext-url { display: inline; color: var(--brand); text-decoration: underline; word-break: break-all; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+  .dl-modal .copy-ext-url.copied { color: #2e9e5b; text-decoration: none; }
+  .dl-modal .actions { display: flex; justify-content: flex-end; margin-top: 24px; }
+
   section { padding: 44px 0; }
   .sec-title { text-align: center; font-size: 28px; margin-bottom: 8px; }
   .sec-sub { text-align: center; color: var(--muted); margin-bottom: 34px; }
@@ -203,11 +224,12 @@
     <h1>FlashStar <span>· 闪电星</span></h1>
     <p class="tag">轻松整理浏览器收藏夹</p>
     <p class="desc">拖拽排序、单击快速编辑、即时搜索、一键导出备份。打开扩展即可整理浏览器中现有收藏，整理结果实时同步到浏览器中，操作自动备份，每步都可回退。不联网、不上传、不含统计与广告。</p>
-    <p class="desc pending-release">FlashStar 已在应用市场上架，点击对应按钮前往商店安装。也可从 GitHub Releases 下载后以开发者模式加载。</p>
+    <p class="desc pending-release">FlashStar 已在应用市场上架，点击对应按钮前往商店安装。也可从 GitHub Releases 下载后以开发者模式加载，或直接点击[下载最新版zip]，进行安装。</p>
     <div class="cta pending-release">
       <a class="btn primary store-edge" href="https://microsoftedge.microsoft.com/addons/detail/jgpgifglihobmahancjbcaninjnhkapo">Edge 加载项商店</a>
       <a class="btn primary store-360" href="https://ext.se.360.cn/#/extension-detail?id=fnecidhglhpiigckakojofbjmopjppnn">360 应用市场</a>
       <a class="btn ghost" href="https://github.com/RobustBody/flashstar/releases/latest">前往 GitHub</a>
+      <a class="btn ghost" href="https://github.com/RobustBody/flashstar/releases/latest" data-download-latest>下载最新版 zip</a>
     </div>
     <div class="demo-card">
       <span class="demo-card-tag">免安装 · 直接体验</span>
@@ -267,11 +289,12 @@
   <section id="install" class="pending-release">
     <div class="privacy">
       <h3>获取 FlashStar</h3>
-      <p>FlashStar 已在应用市场上架，点击对应按钮前往商店安装。也可从 GitHub Releases 下载后以开发者模式加载。</p>
+      <p>FlashStar 已在应用市场上架，点击对应按钮前往商店安装。也可从 GitHub Releases 下载后以开发者模式加载，或直接点击[下载最新版zip]，进行安装。</p>
       <div class="cta">
         <a class="btn primary store-edge" href="https://microsoftedge.microsoft.com/addons/detail/jgpgifglihobmahancjbcaninjnhkapo">Edge 加载项商店</a>
         <a class="btn primary store-360" href="https://ext.se.360.cn/#/extension-detail?id=fnecidhglhpiigckakojofbjmopjppnn">360 应用市场</a>
         <a class="btn ghost" href="https://github.com/RobustBody/flashstar/releases/latest">前往 GitHub</a>
+        <a class="btn ghost" href="https://github.com/RobustBody/flashstar/releases/latest" data-download-latest>下载最新版 zip</a>
       </div>
     </div>
   </section>
@@ -295,6 +318,19 @@
   </div>
 </footer>
 
+<div class="dl-modal-mask" id="dlModal" hidden>
+  <div class="dl-modal" role="dialog" aria-modal="true" aria-labelledby="dlModalTitle">
+    <h3 id="dlModalTitle">手动安装 FlashStar</h3>
+    <p class="lead">下载 zip 文件后，按以下步骤安装：</p>
+    <ol>
+      <li>打开浏览器扩展管理页面 <button class="copy-ext-url" type="button" data-copy-ext-url title="点击复制地址">chrome://extensions/</button>（点击复制地址，粘贴到新标签页地址栏打开）。</li>
+      <li>启用页面右上角/左下角的「开发者模式」。</li>
+      <li>点击右上角的下载按钮，把刚下载的 zip 文件拖入扩展管理页面，即可安装成功。</li>
+    </ol>
+    <div class="actions"><button class="btn primary" type="button" id="dlModalClose">知道了</button></div>
+  </div>
+</div>
+
 <script>
 (function () {
   'use strict';
@@ -303,6 +339,60 @@
   var latestBox = document.getElementById('latest-box');
   var allBox = document.getElementById('all-versions');
   var toggleBtn = document.getElementById('toggle-all');
+  var dlBtns = document.querySelectorAll('[data-download-latest]');
+  // 点「下载最新版 zip」弹出安装引导对话框（anchor 默认下载照常触发）
+  var dlModal = document.getElementById('dlModal');
+  var dlModalClose = document.getElementById('dlModalClose');
+  function closeDlModal() { dlModal.hidden = true; }
+  for (var k = 0; k < dlBtns.length; k++) {
+    dlBtns[k].addEventListener('click', function () { dlModal.hidden = false; });
+  }
+  if (dlModalClose) dlModalClose.addEventListener('click', closeDlModal);
+  if (dlModal) dlModal.addEventListener('click', function (e) { if (e.target === dlModal) closeDlModal(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDlModal(); });
+  // 点击 chrome://extensions/ 复制地址（网页无法直接跳转到 chrome:// 内部页）
+  var copyExtUrlBtn = document.querySelector('[data-copy-ext-url]');
+  if (copyExtUrlBtn) {
+    var extUrlText = copyExtUrlBtn.textContent.trim();
+    copyExtUrlBtn.addEventListener('click', function () {
+      var btn = this;
+      function done() {
+        btn.textContent = '已复制，粘贴到地址栏打开';
+        btn.classList.add('copied');
+        setTimeout(function () { btn.textContent = extUrlText; btn.classList.remove('copied'); }, 2200);
+      }
+      function fallbackCopy() {
+        var ta = document.createElement('textarea');
+        ta.value = extUrlText;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch (e) {}
+        document.body.removeChild(ta);
+        done();
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(extUrlText).then(done, fallbackCopy);
+      } else {
+        fallbackCopy();
+      }
+    });
+  }
+  // 从最新 release 的 zip 资产生成「直接下载」链接，版本更新后自动跟随，无需改代码
+  function setDownloadLinks(rel) {
+    var assets = rel.assets || [];
+    var zip = null;
+    for (var i = 0; i < assets.length; i++) {
+      if (/\.zip$/i.test(assets[i].name)) { zip = assets[i]; break; }
+    }
+    if (!zip) return;
+    for (var j = 0; j < dlBtns.length; j++) {
+      dlBtns[j].href = zip.browser_download_url;
+      dlBtns[j].setAttribute('download', zip.name);
+    }
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -416,6 +506,7 @@
     .then(function (list) {
       if (!Array.isArray(list) || !list.length) { fail(); return; }
       renderLatest(list[0]);
+      setDownloadLinks(list[0]);
       renderAll(list);
       toggleBtn.hidden = false;
       toggleBtn.addEventListener('click', function () {
