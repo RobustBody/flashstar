@@ -3,6 +3,7 @@
 > 拖拽排序、单击快速编辑、递归搜索、一键导出带图标备份 —— 轻松整理浏览器收藏夹。
 
 - 项目主页：<https://robustbody.github.io/flashstar/>
+- 在线演示：<https://robustbody.github.io/flashstar/FlashStar/FlashStar.html>
 - 源码仓库：<https://github.com/RobustBody/flashstar>
 
 FlashStar 是一款专注于**浏览器收藏夹整理**的扩展。点开工具栏图标即可直接查看并整理浏览器里现有的收藏夹，无需先导入，也不改动你的收藏数据。不联网、不上传、不含统计与广告。
