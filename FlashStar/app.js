@@ -109,6 +109,15 @@ function createBmProxy() {
 const BM = BM_DIRECT || (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id ? createBmProxy() : null);
 const IS_EXTENSION = !!BM;
 
+/* 版本号唯一来源：manifest.json。扩展环境读到后写入标题与角标；
+   双击 HTML 读不到 manifest，标题不带版本号、角标保持为空（由 CSS 隐藏） */
+if (IS_EXTENSION && chrome.runtime.getManifest && chrome.runtime.getManifest().version) {
+  const APP_VERSION = chrome.runtime.getManifest().version;
+  document.title = `FlashStar·闪电星 - 浏览器收藏夹整理工具 v${APP_VERSION}`;
+  const badgeEl = document.querySelector(".badge");
+  if (badgeEl) badgeEl.textContent = `v${APP_VERSION}`;
+}
+
 /**
  * 图标方案：优先用彩色 Emoji，当前内核渲染不了时才回退内联 SVG。
  * 检测方式：离屏 canvas 分别绘制一个 Emoji 和一个必然显示为豆腐块的未定义字符，
@@ -137,13 +146,7 @@ const ICONS = {
   search: `<svg viewBox="0 0 24 24"><defs><linearGradient id="bmSrch" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8ec9ff"/><stop offset="1" stop-color="#4a9df0"/></linearGradient></defs><circle cx="10.5" cy="10.5" r="6.3" fill="none" stroke="url(#bmSrch)" stroke-width="2.4"/><circle cx="10.5" cy="10.5" r="6.3" fill="none" stroke="#2f6db5" stroke-width="3.8" opacity="0.25"/><path d="M15.6 15.6 21 21" stroke="#5a6b7d" stroke-width="3.6" stroke-linecap="round"/><path d="M15.6 15.6 20.4 20.4" stroke="#8a97a5" stroke-width="2" stroke-linecap="round"/></svg>`,
   searchClear: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5 19 19M19 5 5 19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`
 };
-/**
- * 检测当前内核能否在页面默认字体栈下渲染出彩色 Emoji。
- * 关键：必须用页面默认字体栈检测，与图标 DOM 的实际渲染条件完全一致——
- * 不能显式指定 Emoji 字体。部分内核（如 360 极速浏览器 X）强行指定 Emoji 字体后
- * 只能画出单色异形符号，并非真正的彩色 Emoji；用默认字体栈检测就画不出彩色，
- * 从而正确回退 SVG。Edge/Chrome 默认字体栈能自动回退到彩色 Emoji，检测通过。
- */
+/** 检测当前内核能否在页面默认字体栈下渲染出彩色 Emoji */
 function detectEmojiSupport() {
   try {
     const canvas = document.createElement("canvas");
@@ -209,14 +212,14 @@ const internalToChrome = new Map(); // 内部 id -> Chrome 书签节点 id
 const chromeToInternal = new Map(); // Chrome id -> 内部 id
 const ROOT_LABELS = { bar: "收藏夹栏", other: "其他收藏夹", mobile: "移动收藏夹" };
 const ROOT_ORDER = ["bar", "other", "mobile"];
-/** 内置根目录别名限定为三组（中英文标题）：
+/** 内置根目录别名当前限定为三组（中英文标题）：
  *    收藏夹栏 / 收藏栏 / 书签栏                      → bar
- *    其他收藏 / 其他收藏夹 / 其他书签                → other
+ *    其它收藏 / 其他收藏夹 / 其他书签                → other
  *    手机收藏夹 / 移动收藏夹 / 移动设备书签           → mobile
  *  英文别名是同一批浏览器的英文界面标题，避免英文版根节点漏判；界面提示一律中性，不点名浏览器。 */
 const ROOT_ALIASES = {
   bar:    ["收藏夹栏", "收藏栏", "书签栏", "favorites bar", "bookmarks bar"],
-  other:  ["其他收藏", "其它收藏", "其他收藏夹", "其它收藏夹", "其他书签", "其它书签", "other favorites", "other bookmarks"],
+  other:  ["其它收藏", "其他收藏", "其他收藏夹", "其它收藏夹", "其他书签", "其它书签", "other favorites", "other bookmarks"],
   mobile: ["手机收藏夹", "移动收藏夹", "移动设备书签", "mobile favorites", "mobile bookmarks"]
 };
 /** 标题（去首尾空白、忽略大小写）精确命中内置根类型，否则 null；导入与浏览器根识别共用 */
@@ -229,7 +232,7 @@ function rootTypeFromTitle(title) {
   return null;
 }
 /** 归一化根目录类型：标题（精确别名）→ folderType → id 兜底。
- *  各内核根 id 不统一（Chromium 为 1/2/3、Edge 为 1/3/4），故以标题为主、id 仅作兜底。 */
+ *  各浏览器根 id 不统一（Chromium内核默认为 1/2/3，但各浏览器登录账号后的根id不固定），故以标题为主、id 仅作兜底。 */
 function rootTypeOf(root) {
   const titleType = rootTypeFromTitle(root.title || root.name);
   if (titleType) return titleType;
@@ -1961,19 +1964,13 @@ function cancelConfirm() {
 }
 
 /* ============================================================
-   行内编辑：单击名称/链接 → input → Enter保存 / blur自动保存 / Esc取消
+   行内编辑：单击名称/链接 → input → Enter 保存 / blur 自动保存 / Esc 取消
    ------------------------------------------------------------
-   已修复的问题：
-   1)【核心 bug】原 commit 分支里写了 nameEl / urlEl.textContent = val，
-      但 nameEl / urlEl 是 buildBookmarkItem 里的局部变量，
-      在 startInlineEdit 作用域中并不存在 → 抛 ReferenceError。
-      由于异常发生在 el.style.display 复位和 input.remove() 之前，
-      按 Enter 后输入框既不消失、文字也不更新，卡片就永久卡在"编辑中"状态
-      （随后 blur 被 finished 标志拦住，连点别处都救不回来）。
-      现在统一用传入的 el 写回文字，并把复位动作放在 try/finally 里兜底。
-   2) 输入内容被清空时按取消处理，保留原值，避免出现空白卡片。
-   3) 中文输入法选词时按 Enter 只确认候选词，不触发保存（e.isComposing / 229）。
-   4) 编辑期间临时关闭卡片拖拽，否则在输入框里划选文字会被当成拖拽。
+   关键约束：
+   1) 写回文字必须用传入的 el；复位与 input.remove() 放在 try/finally 兜底。
+   2) 内容清空按取消处理，保留原值，不产生空白卡片。
+   3) e.isComposing / keyCode 229 时不保存，避免中文选词误触发。
+   4) 编辑期临时关闭卡片拖拽，避免输入框内划选文字被识别为拖拽。
    ============================================================ */
 /** 估算字符视觉宽度（中文/全角算 2，其它算 1），用于输入框宽度自适应 */
 function visualCharLength(s) {
@@ -2839,8 +2836,7 @@ $("#importFile").addEventListener("change", (e) => {
 /* ------------------------------------------------------------
    导出图标：从浏览器 favicon 缓存抓取并内嵌为 base64（MV3 标准 /_favicon/ 端点）
    - 只处理 http(s) 且当前无 icon 的条目（已有导入 ICON 的原样沿用）
-   - 浏览器对"无缓存站点"会返回统一的默认图，必须识别并跳过，否则没图标的条目
-     会被写成同一个假图标（实测用户文件 4480 条里有 603 条本就没有图标）
+   - 浏览器对"无缓存站点"会返回统一的默认图，必须识别并跳过
    - 失败/不支持时降级为无图标导出，不阻断备份
    ------------------------------------------------------------ */
 const FAVICON_B64_PREFIX = "data:image/png;base64,";
