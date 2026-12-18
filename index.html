@@ -19,6 +19,7 @@
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   [hidden] { display: none !important; }
+  html { scroll-padding-top: 69px; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
     color: var(--ink);
@@ -509,6 +510,13 @@
       setDownloadLinks(list[0]);
       renderAll(list);
       toggleBtn.hidden = false;
+      // 特殊链接 ?all-versions=1#changelog 直接展开全部历史版本
+      if (/[?&]all-versions=1(?:&|$)/.test(location.search)) {
+        allBox.hidden = false;
+        var items = allBox.querySelectorAll('.ver-item');
+        for (var i = 0; i < items.length; i++) items[i].open = true;
+        toggleBtn.textContent = '收起历史版本';
+      }
       toggleBtn.addEventListener('click', function () {
         var open = allBox.hidden;
         allBox.hidden = !open;
