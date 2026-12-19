@@ -33,7 +33,7 @@ FlashStar 已在部分扩展应用市场上架，可从以下商店安装：
 
 Chrome / 其他 Chromium 用户：
 - 可在本仓库 [Releases](https://github.com/RobustBody/flashstar/releases/latest) 下载后以开发者模式加载。
-- 安装方法： [下载最新发布版本](https://github.com/RobustBody/flashstar/releases/latest) → 解压到一个固定文件夹（装好后别删）→ 打开 chrome://extensions → 开启右上角「开发者模式」 → 把下载解压后的文件夹直接拖动到此页面 || 或 → 点「加载已解压的扩展程序」→ 选刚解压的文件夹
+- 安装方法： [下载最新发布版本](https://github.com/RobustBody/flashstar/releases/latest) → 打开浏览器扩展管理页面 `chrome://extensions` → 开启右上角/左下角的「开发者模式」 → 把下载的 zip 文件拖入扩展管理页面，即可安装成功 || 或解压zip文件 → 点「加载已解压的扩展程序」→ 选刚解压的文件夹（装好后别删）
 
 ## 隐私
 
