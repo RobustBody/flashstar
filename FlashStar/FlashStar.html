@@ -11,6 +11,7 @@
 <title>FlashStar·闪电星 - 浏览器收藏夹整理工具</title>
   <link rel="icon" type="image/png" href="icon128.png">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="tags.css">
 </head>
 <body>
 <div class="app">
@@ -241,14 +242,15 @@
           </span>
         </label>
         <div style="border-top:1px solid var(--border);margin:4px 0 16px;"></div>
-        <div class="update-check" style="margin-bottom:14px;">
-          <div style="font-size:13px;color:var(--text);line-height:1.5;">检查更新：</div>
-          <div style="font-size:12px;color:var(--muted);line-height:1.5;">当前版本号：<span id="settingVersion"></span></div>
-          <div style="font-size:12px;color:var(--muted);line-height:1.5;">以下浏览器优先从扩展商店检查更新：</div>
-          <div style="font-size:12px;line-height:1.5;margin-top:3px;"><a href="https://microsoftedge.microsoft.com/addons/detail/jgpgifglihobmahancjbcaninjnhkapo" target="_blank" style="color:var(--primary);text-decoration:underline;">edge 扩展商店</a><a href="https://ext.se.360.cn/#/extension-detail?id=fnecidhglhpiigckakojofbjmopjppnn" target="_blank" style="color:var(--primary);text-decoration:underline;margin-left:30px;">360 扩展商店</a></div>
-          <div style="font-size:12px;color:var(--muted);line-height:1.5;">其他用户（最新版本），通过下方链接获取更新：</div>
-          <div style="font-size:12px;line-height:1.5;margin-top:3px;"><a href="https://github.com/RobustBody/flashstar/releases/latest" target="_blank" style="color:var(--primary);text-decoration:underline;word-break:break-all;">https://github.com/RobustBody/flashstar/releases/latest</a></div>
-        </div>
+        <details class="update-check usage-cheatsheet">
+          <summary>检查更新<span style="float:right;color:var(--muted);">当前版本：<span id="settingVersion"></span></span></summary>
+          <div class="usage-list">
+            <div>以下浏览器优先从扩展商店检查更新：</div>
+            <div><a href="https://microsoftedge.microsoft.com/addons/detail/jgpgifglihobmahancjbcaninjnhkapo" target="_blank" style="color:var(--primary);text-decoration:underline;">edge 扩展商店</a><a href="https://ext.se.360.cn/#/extension-detail?id=fnecidhglhpiigckakojofbjmopjppnn" target="_blank" style="color:var(--primary);text-decoration:underline;margin-left:30px;">360 扩展商店</a></div>
+            <div>其他用户（最新版本），通过下方链接获取更新：</div>
+            <div><a href="https://github.com/RobustBody/flashstar/releases/latest" target="_blank" style="color:var(--primary);text-decoration:underline;word-break:break-all;">https://github.com/RobustBody/flashstar/releases/latest</a></div>
+          </div>
+        </details>
         <details class="usage-cheatsheet">
           <summary>操作速查（展开查看）</summary>
           <div class="usage-list">
@@ -319,5 +321,6 @@
 </div>
 
   <script src="app.js"></script>
+  <script src="tags.js"></script>
 </body>
 </html>

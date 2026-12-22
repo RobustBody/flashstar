@@ -1,0 +1,848 @@
+/* ============================================================
+ * FlashStar·闪电星 - 标签功能插件（第一期 + 第二期）
+ * ------------------------------------------------------------
+ * 独立模块：不修改 app.js / styles.css 的任何既有代码。
+ * 通过包装全局函数注入：
+ *   buildBookmarkItem → 在卡片名称上方插入标签行
+ *   currentItems      → 搜索词为 #标签 时做标签匹配
+ *   renderBookmarks   → 数据变更后重建标签索引、刷新标签云
+ *   syncSelectionUI   → 多选时显示批量打标 / 批量去标按钮
+ * 功能默认关闭，由设置里的开关控制；关闭时不插入任何 UI、不挂任何事件。
+ * 标签本身仍存放在收藏名称里（如 "bilibili #视频网站 #动漫"），
+ * 本插件只做解析与展示，不新增任何持久化字段。
+ * ============================================================ */
+(function () {
+  'use strict';
+
+  var ENABLED_KEY = 'bookmarkManager:tagsEnabled';
+  var CLOUD_KEY = 'bookmarkManager:tagsCloudCollapsed';
+  var CASE_KEY = 'bookmarkManager:tagsCaseSensitive';
+
+  function isEnabled() {
+    try { return localStorage.getItem(ENABLED_KEY) === '1'; }
+    catch (e) { return false; }
+  }
+  function setEnabled(v) {
+    try { localStorage.setItem(ENABLED_KEY, v ? '1' : '0'); } catch (e) {}
+  }
+  function isCaseSensitive() {
+    try { return localStorage.getItem(CASE_KEY) === '1'; }
+    catch (e) { return false; }
+  }
+  function setCaseSensitive(v) {
+    try { localStorage.setItem(CASE_KEY, v ? '1' : '0'); } catch (e) {}
+  }
+  /* 标签匹配用的统一键：默认不区分大小写，用户在设置里开启后保留原样。
+     索引、搜索、高亮、删除、重命名、批量操作全部走这里，保证规则一致。 */
+  function tagKey(s) {
+    return isCaseSensitive() ? String(s) : String(s).toLowerCase();
+  }
+  // 标签正则的标志：global 表示是否全局匹配；不区分大小写时追加 i
+  function tagReFlags(global) {
+    return (global ? 'g' : '') + (isCaseSensitive() ? '' : 'i');
+  }
+
+  /* ---------- 标签解析 ----------
+     规则：# 前必须是行首或空白，# 后是连续的非空白、非 # 字符。
+     这样 "C# 教程" 里的 C# 不会被当成标签（# 前是 C，不是空白）。 */
+  var TAG_RE = /(?:^|\s)#([^\s#]+)/g;
+  function parseTags(name) {
+    if (!name || typeof name !== 'string') return [];
+    var out = [], m;
+    TAG_RE.lastIndex = 0;
+    while ((m = TAG_RE.exec(name)) !== null) {
+      if (out.indexOf(m[1]) < 0) out.push(m[1]);
+    }
+    return out;
+  }
+  function escapeRe(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  function normalizeTag(s) {
+    return String(s || '').trim().replace(/^#+/, '').trim();
+  }
+
+  /* ---------- 标签索引（派生数据，页面关闭即丢） ----------
+     tagKey(统一键) -> { display: 首次出现的写法, ids: Set(收藏id) } */
+  var tagIndex = null;
+  function rebuildTagIndex() {
+    if (!isEnabled()) { tagIndex = null; return; }
+    var map = new Map();
+    (data.bookmarks || []).forEach(function (bm) {
+      parseTags(bm.name).forEach(function (t) {
+        var k = tagKey(t);
+        var e = map.get(k);
+        if (!e) { e = { display: t, ids: new Set() }; map.set(k, e); }
+        e.ids.add(bm.id);
+      });
+    });
+    tagIndex = map;
+  }
+  function cloudEntries() {
+    if (!tagIndex) rebuildTagIndex();
+    if (!tagIndex) return [];
+    var out = [];
+    tagIndex.forEach(function (e, k) {
+      out.push({ key: k, name: e.display, count: e.ids.size });
+    });
+    out.sort(function (a, b) {
+      return b.count - a.count || a.name.localeCompare(b.name, 'zh-CN');
+    });
+    return out;
+  }
+
+  /* ---------- 统一筛选入口：chip 与标签云共用 ---------- */
+  function searchByTag(tag) {
+    var input = document.querySelector('#searchInput');
+    if (input) { input.value = '#' + tag; commitSearch(); }
+    else { searchKeyword = '#' + tag; renderBookmarks(); }
+  }
+
+  /* ---------- 卡片标签行 ---------- */
+  function buildTagline(bm) {
+    var row = document.createElement('span');
+    row.className = 'bm-tagline';
+
+    var tags = parseTags(bm.name);
+    var searched = parseTags(String(searchKeyword || ''));
+    tags.forEach(function (tag) {
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'bm-tag';
+      // 当前搜索命中该标签时才高亮，其余与标签云一致为灰色
+      if (searched.some(function (s) { return tagKey(s) === tagKey(tag); })) chip.classList.add('active');
+      chip.textContent = '#' + tag;
+      chip.title = '点击搜索 #' + tag;
+      chip.addEventListener('click', function (e) {
+        e.stopPropagation();
+        searchByTag(tag);
+      });
+      var x = document.createElement('span');
+      x.className = 'bm-tag-x';
+      x.textContent = '×';
+      x.title = '移除标签 #' + tag;
+      x.addEventListener('click', function (e) { e.stopPropagation(); removeTag(bm, tag); });
+      chip.appendChild(x);
+      row.appendChild(chip);
+    });
+
+    var add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'bm-tag-add';
+    add.textContent = '+';
+    add.title = '给这条收藏添加标签';
+    add.addEventListener('click', function (e) { e.stopPropagation(); addTag(bm, add); });
+    row.appendChild(add);
+    return row;
+  }
+
+  /* ---------- 打标输入框的自动补全（单条打标 / 批量打标共用） ----------
+     下拉只负责候选与写入输入框，不碰数据；提交由调用方决定。
+     opts: { ownKeys: 返回已有标签键数组, onEnter, onEscape, onBlur } */
+  var acRegistry = [];
+  function closeAllAutocomplete() {
+    acRegistry.slice().forEach(function (a) { a.close(); });
+  }
+  function attachTagAutocomplete(input, opts) {
+    var acBox = null, acItems = [], acIndex = -1, acNavigated = false, composing = false;
+    var api = null;
+    function acClose() {
+      if (acBox) { acBox.remove(); acBox = null; }
+      acItems = []; acIndex = -1; acNavigated = false;
+      window.removeEventListener('scroll', acReposition, true);
+      window.removeEventListener('resize', acReposition);
+      var i = acRegistry.indexOf(api);
+      if (i >= 0) acRegistry.splice(i, 1);
+    }
+    // fixed 定位的下拉需跟随滚动/窗口变化重定位，并做视口边界钳制
+    function acReposition() {
+      if (!acBox || !input.isConnected) { acClose(); return; }
+      var r = input.getBoundingClientRect();
+      var w = acBox.offsetWidth || Math.max(r.width, 120);
+      var h = acBox.offsetHeight || 0;
+      var left = r.left, top = r.bottom + 4;
+      if (left + w > window.innerWidth - 6) left = window.innerWidth - w - 6;
+      if (left < 6) left = 6;
+      // 下方空间不足时翻到输入框上方
+      if (top + h > window.innerHeight - 6 && r.top - h - 4 > 6) top = r.top - h - 4;
+      acBox.style.left = left + 'px';
+      acBox.style.top = top + 'px';
+    }
+    // 光标前正在输入的那一段（去掉开头的 #）；没有文字时不提示
+    function acSegment() {
+      var pos = input.selectionStart;
+      var before = input.value.slice(0, pos);
+      var m = before.match(/(?:^|\s)#?([^\s#]*)$/);
+      return m ? { text: m[1], start: pos - m[1].length } : null;
+    }
+    function acHighlight() {
+      if (!acBox) return;
+      for (var i = 0; i < acBox.children.length; i++) {
+        acBox.children[i].classList.toggle('active', i === acIndex);
+      }
+    }
+    function acWrite(tag) {
+      var seg = acSegment();
+      if (seg && seg.text) {
+        // 正在输入前缀：用候选替换这一段，补一个空格
+        var pos = input.selectionStart;
+        input.value = input.value.slice(0, seg.start) + tag + ' ' + input.value.slice(pos);
+        var caret = seg.start + tag.length + 1;
+        input.setSelectionRange(caret, caret);
+      } else {
+        // 直接点选：追加到末尾
+        input.value = input.value + (input.value && !/\s$/.test(input.value) ? ' ' : '') + tag + ' ';
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    }
+    function acApply(i) {
+      var tag = acItems[i];
+      if (!tag) return;
+      acWrite(tag);
+      acUpdate(); // 刷新候选，排除刚选中的，下拉保持打开以便连续多选
+      input.focus();
+    }
+    function acUpdate() {
+      var seg = acSegment();
+      var q = seg ? tagKey(seg.text) : '';
+      var own = opts.ownKeys ? opts.ownKeys().slice() : [];
+      // 输入框里已确认的标签也排除（支持连续点选），但跳过当前正在输入的那一段
+      var pos = input.selectionStart;
+      var confirmed = input.value.slice(0, seg ? seg.start : pos) + ' ' + input.value.slice(pos);
+      confirmed.trim().split(/\s+/).filter(Boolean).forEach(function (s) {
+        var t = s.replace(/^#+/, '');
+        if (t) own.push(tagKey(t));
+      });
+      // 前缀为空时列出全部已有标签；有输入时按前缀过滤
+      var hits = cloudEntries().map(function (e) { return e.name; })
+        .filter(function (t) {
+          var low = tagKey(t);
+          return own.indexOf(low) < 0 && low.indexOf(q) === 0;
+        });
+      if (!hits.length) { acClose(); return; }
+      acItems = hits;
+      acIndex = 0;
+      acNavigated = false;
+      if (!acBox) {
+        acBox = document.createElement('div');
+        acBox.className = 'tags-ac';
+        document.body.appendChild(acBox);
+      }
+      acBox.innerHTML = '';
+      acItems.forEach(function (t, i) {
+        var it = document.createElement('div');
+        it.className = 'tags-ac-item' + (i === acIndex ? ' active' : '');
+        it.textContent = '#' + t;
+        // mousedown 里 preventDefault，避免点击候选时 input 先 blur 触发提交
+        it.addEventListener('mousedown', function (e) { e.preventDefault(); e.stopPropagation(); acApply(i); });
+        acBox.appendChild(it);
+      });
+      var r = input.getBoundingClientRect();
+      acBox.style.minWidth = Math.max(r.width, 120) + 'px';
+      acReposition();
+      window.addEventListener('scroll', acReposition, true);
+      window.addEventListener('resize', acReposition);
+    }
+    // 输入法组词期间不弹下拉：拼音字母会触发 input/keyup，但此时不是最终文字
+    input.addEventListener('compositionstart', function () { composing = true; acClose(); });
+    input.addEventListener('compositionend', function () { composing = false; acUpdate(); });
+    input.addEventListener('input', function (e) {
+      if (composing || e.isComposing) return;
+      acUpdate();
+    });
+    input.addEventListener('keyup', function (e) {
+      if (!input.isConnected) return; // Enter 提交后节点已移除，不再重建下拉
+      if (composing || e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') return; // 方向键由 keydown 处理
+      acUpdate();
+    });
+    input.addEventListener('click', function (e) { e.stopPropagation(); acUpdate(); });
+    input.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+    input.addEventListener('dblclick', function (e) { e.stopPropagation(); });
+    input.addEventListener('dragstart', function (e) { e.preventDefault(); e.stopPropagation(); });
+    input.addEventListener('keydown', function (e) {
+      // 输入法组词中的 Enter 是确认候选词，不当作提交
+      if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+      if (acBox && acItems.length) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); acNavigated = true; acIndex = (acIndex + 1) % acItems.length; acHighlight(); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); acNavigated = true; acIndex = (acIndex - 1 + acItems.length) % acItems.length; acHighlight(); return; }
+        // Tab 采纳高亮项并继续多选；Enter 在 ↑↓ 选中后采纳并直接提交
+        if (e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); acApply(acIndex >= 0 ? acIndex : 0); return; }
+        if (e.key === 'Enter' && acNavigated) {
+          e.preventDefault(); e.stopPropagation();
+          acWrite(acItems[acIndex >= 0 ? acIndex : 0]);
+          if (opts.onEnter) opts.onEnter();
+          return;
+        }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); acClose(); return; }
+      }
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (opts.onEnter) opts.onEnter(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (opts.onEscape) opts.onEscape(); }
+      else e.stopPropagation();
+    });
+    input.addEventListener('blur', function () {
+      acClose();
+      if (opts.onBlur) opts.onBlur();
+    });
+    api = { close: acClose, update: acUpdate };
+    acRegistry.push(api);
+    acUpdate();
+    return api;
+  }
+
+  /* ---------- 打标 / 去标：走与改名相同的备份 + 保存链路 ----------
+     打标不用弹窗：点 + 后直接在标签行内变成一个小输入框，与 chip 同字号。 */
+  function addTag(bm, addBtn) {
+    if (!addBtn || !addBtn.isConnected) return;
+    // 全局只保留一个输入框，避免多个卡片同时处于编辑态
+    document.querySelectorAll('.bm-tag-input').forEach(function (el) { el.blur(); });
+    var row = addBtn.parentElement;
+    if (!row) return;
+
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'bm-tag-input';
+    input.placeholder = '多标签空格分隔，不用加#';
+    input.spellcheck = false;
+    addBtn.style.display = 'none';
+    row.insertBefore(input, addBtn);
+
+    // 编辑期临时关闭祖先拖拽，避免拖选文字被卡片拖拽抢走
+    var dragOwners = [];
+    for (var p = row; p; p = p.parentElement) {
+      if (p.draggable) { dragOwners.push(p); p.draggable = false; }
+    }
+
+    var ac = null;
+    var finished = false;
+    async function finish(commit) {
+      if (finished) return;
+      finished = true;
+      if (ac) ac.close();
+      try {
+        if (commit) {
+          var parts = input.value.trim().split(/\s+/).filter(Boolean).map(normalizeTag).filter(Boolean);
+          var existing = parseTags(bm.name).map(tagKey);
+          var fresh = parts.filter(function (t) { return existing.indexOf(tagKey(t)) < 0; });
+          if (fresh.length && await backupBefore('添加标签')) {
+            bm.name = (bm.name || '').trim() + ' ' + fresh.map(function (t) { return '#' + t; }).join(' ');
+            save();
+            renderBookmarks(); // 重渲染后 DOM 已替换，下面的恢复逻辑对旧节点不再生效
+            return;
+          }
+        }
+        if (addBtn.isConnected) addBtn.style.display = '';
+        input.remove();
+      } finally {
+        dragOwners.forEach(function (p) { if (p.isConnected) p.draggable = true; });
+      }
+    }
+    ac = attachTagAutocomplete(input, {
+      ownKeys: function () { return parseTags(bm.name).map(tagKey); },
+      onEnter: function () { finish(true); },
+      onEscape: function () { finish(false); },
+      onBlur: function () { finish(true); }
+    });
+    input.focus();
+  }
+
+  async function removeTag(bm, tag) {
+    if (!await backupBefore('移除标签 #' + tag)) return;
+    var re = new RegExp('(^|\\s)#' + escapeRe(tag) + '(?=\\s|$)', isCaseSensitive() ? '' : 'i');
+    bm.name = (bm.name || '').replace(re, '').replace(/\s+/g, ' ').trim();
+    save();
+    renderBookmarks();
+  }
+
+  /* ---------- 二期：批量 / 全局标签操作 ---------- */
+  function selectedBookmarks() {
+    var out = [];
+    selectedKeys.forEach(function (key) {
+      if (key.indexOf('bm:') !== 0) return; // 文件夹不参与打标
+      var id = key.slice(3);
+      var bm = data.bookmarks.find(function (b) { return b.id === id; });
+      if (bm) out.push(bm);
+    });
+    return out;
+  }
+
+  function appendTagsTo(bms, parts) {
+    var changed = 0;
+    bms.forEach(function (bm) {
+      var existing = parseTags(bm.name).map(tagKey);
+      var fresh = parts.filter(function (t) { return existing.indexOf(tagKey(t)) < 0; });
+      if (fresh.length) {
+        bm.name = (bm.name || '').trim() + ' ' + fresh.map(function (t) { return '#' + t; }).join(' ');
+        changed++;
+      }
+    });
+    return changed;
+  }
+
+  function removeTagsFrom(bms, tags) {
+    var changed = 0;
+    tags.forEach(function (tag) {
+      var re = new RegExp('(^|\\s)#' + escapeRe(tag) + '(?=\\s|$)', tagReFlags(true));
+      bms.forEach(function (bm) {
+        var before = bm.name || '';
+        var after = before.replace(re, '').replace(/\s+/g, ' ').trim();
+        if (after !== before) { bm.name = after; changed++; }
+      });
+    });
+    return changed;
+  }
+
+  function dedupeTags(name) {
+    var seen = {}, out = [];
+    String(name || '').split(/\s+/).forEach(function (part) {
+      if (!part) return;
+      if (/^#[^\s#]+$/.test(part)) {
+        var k = tagKey(part.slice(1));
+        if (seen[k]) return;
+        seen[k] = 1;
+      }
+      out.push(part);
+    });
+    return out.join(' ');
+  }
+
+  function renameTagsIn(bms, oldTag, newTag) {
+    var re = new RegExp('(^|\\s)#' + escapeRe(oldTag) + '(?=\\s|$)', tagReFlags(true));
+    var changed = 0;
+    bms.forEach(function (bm) {
+      var before = bm.name || '';
+      var after = before.replace(re, function (m, p1) { return p1 + '#' + newTag; });
+      if (after !== before) { bm.name = dedupeTags(after); changed++; }
+    });
+    return changed;
+  }
+
+  async function commitMutation(opName, fn) {
+    if (!await backupBefore(opName)) return false;
+    var changed = fn();
+    if (!changed) { alert('没有发生变更'); return false; }
+    save();
+    renderBookmarks();
+    // 保留多选与勾选，便于连续批量打标/去标；renderBookmarks 已同步复选框状态
+    updateBatchButtons();
+    return true;
+  }
+
+  /* ---------- 居中弹窗（批量输入 / 确认用，不用原生 prompt） ---------- */
+  var modalEl = null, modalKeyHandler = null;
+  function closeModal() {
+    closeAllAutocomplete();
+    if (modalEl && modalEl.isConnected) modalEl.remove();
+    modalEl = null;
+    if (modalKeyHandler) {
+      document.removeEventListener('keydown', modalKeyHandler, true);
+      modalKeyHandler = null;
+    }
+  }
+  function openModal(opts) {
+    closeModal();
+    var wrap = document.createElement('div');
+    wrap.className = 'tags-modal';
+    var box = document.createElement('div');
+    box.className = 'tags-modal-box';
+    var h = document.createElement('div');
+    h.className = 'tags-modal-title';
+    h.textContent = opts.title || '';
+    var body = document.createElement('div');
+    body.className = 'tags-modal-body';
+    if (opts.bodyHtml) body.innerHTML = opts.bodyHtml;
+    var actions = document.createElement('div');
+    actions.className = 'tags-modal-actions';
+    var cancel = document.createElement('button');
+    cancel.type = 'button'; cancel.className = 'btn-mini'; cancel.textContent = '取消';
+    var ok = document.createElement('button');
+    ok.type = 'button'; ok.className = 'btn-mini primary'; ok.textContent = opts.confirmText || '确定';
+    actions.appendChild(cancel); actions.appendChild(ok);
+    box.appendChild(h); box.appendChild(body); box.appendChild(actions);
+    wrap.appendChild(box);
+    document.body.appendChild(wrap);
+    modalEl = wrap;
+
+    modalKeyHandler = function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
+    };
+    document.addEventListener('keydown', modalKeyHandler, true);
+    cancel.addEventListener('click', closeModal);
+    wrap.addEventListener('click', function (e) { if (e.target === wrap) closeModal(); });
+    ok.addEventListener('click', async function () {
+      ok.disabled = true;
+      try {
+        var r = opts.onConfirm ? await opts.onConfirm(body) : true;
+        if (r !== false) closeModal();
+      } finally {
+        if (ok.isConnected) ok.disabled = false;
+      }
+    });
+    var first = body.querySelector('input[type="text"]') || body.querySelector('input[type="checkbox"]');
+    if (first) first.focus();
+  }
+
+  /* ---------- 二期：多选时的批量按钮 ---------- */
+  function ensureBatchButtons() {
+    var actions = document.querySelector('.head-actions');
+    if (!actions || document.getElementById('tagsBatchTag')) return;
+    var before = document.getElementById('btnSelectAll');
+    var b1 = document.createElement('button');
+    b1.type = 'button'; b1.className = 'btn-mini info'; b1.id = 'tagsBatchTag';
+    b1.hidden = true; b1.textContent = '批量打标'; b1.title = '给勾选的收藏追加标签';
+    var b2 = document.createElement('button');
+    b2.type = 'button'; b2.className = 'btn-mini info'; b2.id = 'tagsBatchUntag';
+    b2.hidden = true; b2.textContent = '批量去标'; b2.title = '从勾选的收藏移除标签';
+    actions.insertBefore(b1, before);
+    actions.insertBefore(b2, before);
+    b1.addEventListener('click', openBatchTag);
+    b2.addEventListener('click', openBatchUntag);
+  }
+  function updateBatchButtons() {
+    ensureBatchButtons();
+    var b1 = document.getElementById('tagsBatchTag');
+    var b2 = document.getElementById('tagsBatchUntag');
+    var show = isEnabled() && multiSelectMode && selectedKeys.size > 0;
+    if (b1) b1.hidden = !show;
+    if (b2) b2.hidden = !show;
+  }
+  function openBatchTag() {
+    var bms = selectedBookmarks();
+    if (!bms.length) { alert('请先勾选要打标的收藏（文件夹不参与打标）'); return; }
+    // 下拉候选排除「所有选中收藏都已有」的标签；只有部分已有的仍可补到其余收藏上
+    var shared = null;
+    bms.forEach(function (bm) {
+      var keys = parseTags(bm.name).map(tagKey);
+      shared = shared === null ? keys : shared.filter(function (k) { return keys.indexOf(k) >= 0; });
+    });
+    var ownKeys = shared || [];
+    openModal({
+      title: '批量打标（' + bms.length + ' 条）',
+      bodyHtml: '<div class="tags-modal-hint">多标签空格分隔，不用加#；输入时可从已有标签补全，已有的同名标签会自动跳过</div>' +
+        '<input type="text" id="tagsBatchInput" placeholder="多标签空格分隔，不用加#">',
+      confirmText: '添加',
+      onConfirm: async function (body) {
+        var parts = body.querySelector('#tagsBatchInput').value.trim().split(/\s+/).filter(Boolean).map(normalizeTag).filter(Boolean);
+        if (!parts.length) { alert('请输入标签'); return false; }
+        return commitMutation('批量打标', function () { return appendTagsTo(bms, parts); });
+      }
+    });
+    // 与单条打标共用同一套自动补全（前缀过滤、↑↓/Tab 采纳、连续多选、输入法保护）
+    var input = document.getElementById('tagsBatchInput');
+    if (input) attachTagAutocomplete(input, {
+      ownKeys: function () { return ownKeys; },
+      onEnter: function () {
+        var ok = document.querySelector('.tags-modal .btn-mini.primary');
+        if (ok) ok.click();
+      }
+    });
+  }
+  function openBatchUntag() {
+    var bms = selectedBookmarks();
+    if (!bms.length) { alert('请先勾选要去标的收藏（文件夹不参与）'); return; }
+    var union = [], unionKeys = {};
+    bms.forEach(function (bm) {
+      parseTags(bm.name).forEach(function (t) {
+        var k = tagKey(t);
+        if (!unionKeys[k]) { unionKeys[k] = 1; union.push(t); }
+      });
+    });
+    if (!union.length) { alert('选中的收藏没有标签'); return; }
+    union.sort(function (a, b) { return a.localeCompare(b, 'zh-CN'); });
+    openModal({
+      title: '批量去标（' + bms.length + ' 条）',
+      bodyHtml: '<div class="tags-modal-hint">勾选要移除的标签</div>' + union.map(function (t) {
+        return '<label class="tags-modal-check"><input type="checkbox" value="' + escHtml(t) + '"> #' + escHtml(t) + '</label>';
+      }).join(''),
+      confirmText: '移除',
+      onConfirm: async function (body) {
+        var tags = [];
+        body.querySelectorAll('input[type="checkbox"]:checked').forEach(function (cb) { tags.push(cb.value); });
+        if (!tags.length) { alert('请至少勾选一个标签'); return false; }
+        return commitMutation('批量去标', function () { return removeTagsFrom(bms, tags); });
+      }
+    });
+  }
+
+  /* ---------- 二期：标签云（导航地址下方、网格列数上方，统计全部收藏） ---------- */
+  var cloudEl = null;
+  var cloudCollapsed = false;
+  try { cloudCollapsed = localStorage.getItem(CLOUD_KEY) === '1'; } catch (e) {}
+
+  function ensureCloud() {
+    if (cloudEl && cloudEl.isConnected) return cloudEl;
+    var head = document.querySelector('#content .content-head');
+    var crumb = head && head.querySelector('.path-crumb');
+    if (!crumb) return null;
+    cloudEl = document.createElement('div');
+    cloudEl.className = 'tags-cloud';
+    cloudEl.id = 'tagsCloud';
+    var h = document.createElement('div');
+    h.className = 'tags-cloud-head';
+    h.innerHTML = '<span class="tags-cloud-title">标签云</span><span class="tags-cloud-count"></span><span class="tags-cloud-caret">▾</span>';
+    var list = document.createElement('div');
+    list.className = 'tags-cloud-list';
+    cloudEl.appendChild(h); cloudEl.appendChild(list);
+    // 导航地址（path-crumb）下方、网格列数（grid-toolbar）上方
+    crumb.insertAdjacentElement('afterend', cloudEl);
+    h.addEventListener('click', toggleCloud);
+    return cloudEl;
+  }
+  function renderTagCloud() {
+    if (!isEnabled()) {
+      if (cloudEl && cloudEl.isConnected) cloudEl.remove();
+      cloudEl = null;
+      return;
+    }
+    var el = ensureCloud();
+    if (!el) return;
+    el.classList.toggle('collapsed', cloudCollapsed);
+    rebuildTagIndex();
+    var entries = cloudEntries();
+    el.querySelector('.tags-cloud-count').textContent = '共 ' + entries.length + ' 个标签';
+    el.querySelector('.tags-cloud-caret').textContent = cloudCollapsed ? '▸' : '▾';
+    var headEl = el.querySelector('.tags-cloud-head');
+    headEl.title = cloudCollapsed ? '点击展开标签云' : '点击折叠标签云';
+    var list = el.querySelector('.tags-cloud-list');
+    list.innerHTML = '';
+    if (cloudCollapsed) return;
+    if (!entries.length) {
+      var tip = document.createElement('span');
+      tip.className = 'tags-cloud-empty';
+      tip.textContent = '还没有标签：在收藏名称里写 #标签，或点卡片上的 +';
+      list.appendChild(tip);
+      return;
+    }
+    var searched = parseTags(String(searchKeyword || ''));
+    entries.forEach(function (entry) {
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'tags-cloud-item';
+      if (searched.some(function (s) { return tagKey(s) === entry.key; })) chip.classList.add('active');
+      chip.title = '单击筛选 #' + entry.name + '，双击重命名';
+      var label = document.createElement('span');
+      label.textContent = '#' + entry.name;
+      chip.appendChild(label);
+      var count = document.createElement('b');
+      count.textContent = String(entry.count);
+      chip.appendChild(count);
+      // 删除按钮放在标签圈内：只有点到 × 才删除，点标签其余部分仍是筛选
+      var del = document.createElement('span');
+      del.className = 'tags-cloud-del'; del.textContent = '×'; del.title = '从所有收藏中删除标签 #' + entry.name;
+      del.addEventListener('click', function (e) { e.stopPropagation(); openDeleteTag(entry.name); });
+      chip.appendChild(del);
+
+      // 单击延迟执行，双击时取消筛选改为就地重命名
+      var clickTimer = null;
+      chip.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (e.target.closest('.tags-cloud-del')) return; // × 自己已处理
+        if (clickTimer) clearTimeout(clickTimer);
+        clickTimer = setTimeout(function () { clickTimer = null; searchByTag(entry.name); }, 220);
+      });
+      chip.addEventListener('dblclick', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+        startCloudTagEdit(entry, chip);
+      });
+      list.appendChild(chip);
+    });
+  }
+
+  /* 双击标签：在标签原位变成输入框，不弹窗 */
+  function startCloudTagEdit(entry, chip) {
+    if (!chip || !chip.isConnected) return;
+    document.querySelectorAll('.tags-cloud-input').forEach(function (el) { el.blur(); });
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'tags-cloud-input';
+    input.value = entry.name;
+    input.spellcheck = false;
+    chip.style.display = 'none';
+    chip.parentNode.insertBefore(input, chip);
+
+    var finished = false;
+    async function finish(commit) {
+      if (finished) return;
+      finished = true;
+      try {
+        if (commit) {
+          var nt = normalizeTag(input.value);
+          if (!nt) { alert('请输入标签'); }
+          else if (/\s/.test(nt)) { alert('标签不能包含空格'); }
+          else if (nt !== entry.name) {
+            var ok = await commitMutation('重命名标签', function () {
+              return renameTagsIn(data.bookmarks.slice(), entry.name, nt);
+            });
+            if (ok) return; // 重渲染已重建标签云
+          }
+        }
+        if (chip.isConnected) chip.style.display = '';
+        input.remove();
+      } finally {}
+    }
+    input.addEventListener('click', function (e) { e.stopPropagation(); });
+    input.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+    input.addEventListener('dblclick', function (e) { e.stopPropagation(); });
+    input.addEventListener('keydown', function (e) {
+      if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+      else e.stopPropagation();
+    });
+    input.addEventListener('blur', function () { finish(true); });
+    input.focus();
+    input.select();
+  }
+  function toggleCloud() {
+    cloudCollapsed = !cloudCollapsed;
+    try { localStorage.setItem(CLOUD_KEY, cloudCollapsed ? '1' : '0'); } catch (e) {}
+    renderTagCloud();
+  }
+  function openDeleteTag(tag) {
+    openModal({
+      title: '删除标签 #' + tag,
+      bodyHtml: '<div class="tags-modal-hint">将从全部收藏名称中移除 #' + escHtml(tag) + '，标题正文和其他标签不受影响。</div>',
+      confirmText: '确认删除',
+      onConfirm: async function () {
+        return commitMutation('全局删除标签', function () {
+          return removeTagsFrom(data.bookmarks.slice(), [tag]);
+        });
+      }
+    });
+  }
+
+  /* ---------- 包装：卡片渲染 ---------- */
+  var origBuild = window.buildBookmarkItem;
+  window.buildBookmarkItem = function (bm, path) {
+    var li = origBuild(bm, path);
+    if (!isEnabled()) return li;               // 关闭时原样返回，零注入
+    var info = li.querySelector('.bm-info');
+    if (!info) return li;
+    info.insertBefore(buildTagline(bm), info.firstChild);
+    return li;
+  };
+
+  /* ---------- 包装：标签感知搜索 ----------
+     搜索词若纯粹由一个或多个 #标签 组成（如 "#视频" 或 "#视频 #动漫"），
+     则按标签匹配（多标签为 AND）；否则完全走原搜索逻辑。 */
+  var origCurrent = window.currentItems;
+  window.currentItems = function () {
+    if (!isEnabled()) return origCurrent();
+    var kw = (typeof searchKeyword !== 'undefined' ? searchKeyword : '').trim();
+    var hashParts = kw.match(/#([^\s#]+)/g);
+    if (!hashParts) return origCurrent();
+    var residue = kw.replace(/#([^\s#]+)/g, '').trim();
+    if (residue) return origCurrent();          // 混合文字仍走原逻辑
+    var wanted = hashParts.map(function (s) { return tagKey(s.slice(1)); });
+
+    var items = [];
+    var allowed = currentFolderId === null ? null : new Set(collectFolderTreeIds(currentFolderId));
+    data.bookmarks.forEach(function (b) {
+      if (currentFolderId !== null && !allowed.has(b.folderId)) return;
+      var tags = parseTags(b.name).map(tagKey);
+      var hit = wanted.every(function (w) { return tags.indexOf(w) >= 0; });
+      if (!hit) return;
+      var f = findFolder(b.folderId);
+      items.push({
+        kind: 'bm',
+        data: b,
+        path: f ? f.path.join(' / ') : '收藏夹（根目录）'
+      });
+    });
+    return items;
+  };
+
+  /* ---------- 包装：渲染后刷新标签云 / 批量按钮 ---------- */
+  var origRender = window.renderBookmarks;
+  window.renderBookmarks = function () {
+    if (isEnabled()) renderTagCloud();
+    else if (cloudEl && cloudEl.isConnected) { cloudEl.remove(); cloudEl = null; }
+    updateBatchButtons();
+    return origRender.apply(this, arguments);
+  };
+  var origSync = window.syncSelectionUI;
+  window.syncSelectionUI = function () {
+    var r = origSync.apply(this, arguments);
+    updateBatchButtons();
+    return r;
+  };
+
+  /* ---------- 设置开关（动态插入，不改设置弹窗的 HTML） ---------- */
+  function injectSetting() {
+    var body = document.querySelector('#settingsModal .modal-body');
+    if (!body || document.getElementById('settingTagsCheck')) return;
+    var box = document.createElement('div');
+    box.className = 'tags-setting-block';
+    box.innerHTML =
+      '<label class="setting-item tags-setting-main">' +
+      '<input type="checkbox" id="settingTagsCheck">' +
+      '<span class="setting-text-wrap">' +
+      '<span class="setting-text">标签功能（实验性）</span>' +
+      '<span class="setting-sub">开启后可在收藏名称里用 #标签 打标，卡片名称上方显示标签，输入 #标签 可按标签筛选；支持标签云点选、批量打标/去标、标签重命名与全局删除。标签仍保存在收藏名称中。</span>' +
+      '</span></label>' +
+      '<div class="tags-case-row">' +
+      '<span class="tags-case-label" title="关闭时 #Work 与 #work 视为同一个标签；开启后视为两个不同标签。">大小写匹配</span>' +
+      '<div class="tags-segment" role="group" aria-label="标签大小写匹配">' +
+      '<button type="button" class="tags-seg-btn" data-sensitive="0">不区分</button>' +
+      '<button type="button" class="tags-seg-btn" data-sensitive="1">区分</button>' +
+      '</div></div>';
+    // 放在「检查更新」上面，与另外两个功能开关归为一组，不落到更新检测下面
+    var update = body.querySelector('.update-check');
+    if (update) {
+      // 检查更新本身已有上边框（与下方折叠项同款 .usage-cheatsheet），不再额外插分隔线
+      body.insertBefore(box, update);
+    } else {
+      var cheat = body.querySelector('.usage-cheatsheet');
+      if (cheat) body.insertBefore(box, cheat); else body.appendChild(box);
+    }
+    var cb = document.getElementById('settingTagsCheck');
+    var caseRow = box.querySelector('.tags-case-row');
+    var caseBtns = box.querySelectorAll('.tags-seg-btn');
+    function syncCaseUI() {
+      var sensitive = isCaseSensitive();
+      for (var i = 0; i < caseBtns.length; i++) {
+        var active = caseBtns[i].getAttribute('data-sensitive') === '1';
+        caseBtns[i].setAttribute('aria-pressed', active === sensitive ? 'true' : 'false');
+      }
+    }
+    // 标签功能关闭时，大小写选项也置灰，避免误以为还生效
+    function syncEnabledUI() {
+      caseRow.classList.toggle('is-disabled', !cb.checked);
+      for (var i = 0; i < caseBtns.length; i++) caseBtns[i].disabled = !cb.checked;
+    }
+    cb.checked = isEnabled();
+    cb.addEventListener('change', function () {
+      setEnabled(cb.checked);
+      renderBookmarks();
+      updateBatchButtons();
+      syncEnabledUI();
+    });
+    for (var i = 0; i < caseBtns.length; i++) {
+      caseBtns[i].addEventListener('click', function () {
+        if (this.disabled) return;
+        setCaseSensitive(this.getAttribute('data-sensitive') === '1');
+        syncCaseUI();
+        rebuildTagIndex();
+        renderBookmarks();
+      });
+    }
+    syncCaseUI();
+    syncEnabledUI();
+  }
+
+  function boot() {
+    injectSetting();
+    ensureBatchButtons();
+    updateBatchButtons();
+    // app.js 的 init() 首次渲染发生在 tags.js 包装挂载之前，刷新后首次渲染不带标签。
+    // 这里补一次渲染，让已开启的标签功能在页面加载后立即生效。
+    if (isEnabled()) renderBookmarks();
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+
+})();

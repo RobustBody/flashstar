@@ -3936,12 +3936,10 @@ function initDemoMode() {
     }
   });
 
-  // 有收藏时隐藏大字并让空提示归位，无收藏时隐藏空提示、只显示大字
-  const emptyTip = document.querySelector("#emptyTip");
+  // 有收藏时隐藏大字；无收藏时中央大字与空目录提示同时显示，提示始终按 renderBookmarks 的结果常显
   const syncHint = () => {
     const hasData = data.folders.length > 0 || data.bookmarks.length > 0;
     hint.style.display = hasData ? "none" : "block";
-    if (emptyTip) emptyTip.style.display = (!hasData && emptyTip.style.display === "flex") ? "none" : emptyTip.style.display;
   };
   new MutationObserver(syncHint).observe(document.querySelector("#bookmarkList"), { childList: true });
   syncHint();
