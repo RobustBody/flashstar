@@ -127,6 +127,26 @@
 }
 .tags-seg-btn:disabled { cursor: not-allowed; }
 
+/* 设置里的「已忽略标签」折叠区：默认折叠，样式与下面的折叠项一致 */
+.tags-ignored-details {
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.tags-ignored-details summary {
+  font-size: 12px; color: var(--primary); cursor: pointer; user-select: none;
+}
+.tags-ignored-details summary:hover { text-decoration: underline; }
+.tags-ignored-details.is-disabled { opacity: .45; }
+.tags-ignored-details.is-disabled summary { pointer-events: none; }
+.tags-ignored-list {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  margin-top: 8px;
+}
+.tags-ignored-empty { font-size: 11px; color: var(--muted); }
+/* 标签云右键菜单：只含「忽略」一项，宽高贴合文案 */
+.tags-ignore-menu { min-width: 0; width: max-content; max-width: calc(100vw - 16px); padding: 3px; }
+.tags-ignore-menu button { font-size: 12px; padding: 5px 9px; white-space: nowrap; }
+
 /* ---------- 第二期：标签云（导航地址下方、网格列数上方） ---------- */
 .tags-cloud {
   /* 用负 margin 抵消自身 padding+border，让文字左边缘与上方面包屑/工具栏对齐 */

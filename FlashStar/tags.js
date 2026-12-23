@@ -17,6 +17,7 @@
   var ENABLED_KEY = 'bookmarkManager:tagsEnabled';
   var CLOUD_KEY = 'bookmarkManager:tagsCloudCollapsed';
   var CASE_KEY = 'bookmarkManager:tagsCaseSensitive';
+  var IGNORED_KEY = 'bookmarkManager:tagsIgnored';
 
   function isEnabled() {
     try { return localStorage.getItem(ENABLED_KEY) === '1'; }
@@ -37,6 +38,37 @@
   function tagKey(s) {
     return isCaseSensitive() ? String(s) : String(s).toLowerCase();
   }
+
+  /* ---------- 忽略名单（只影响标签解析，不改收藏标题） ----------
+     存标签文本数组；匹配走 tagKey，跟随「大小写匹配」开关。
+     被忽略的标签不进索引、不生成 chip、不参与全局删除；搜 #xxx 仍退回普通文本搜索。 */
+  function getIgnored() {
+    try {
+      var arr = JSON.parse(localStorage.getItem(IGNORED_KEY) || '[]');
+      return Array.isArray(arr) ? arr.filter(function (t) { return typeof t === 'string' && normalizeTag(t); }).map(normalizeTag) : [];
+    } catch (e) { return []; }
+  }
+  function setIgnored(list) {
+    try { localStorage.setItem(IGNORED_KEY, JSON.stringify(list)); } catch (e) {}
+  }
+  function isIgnored(tag) {
+    var k = tagKey(tag);
+    return getIgnored().some(function (t) { return tagKey(t) === k; });
+  }
+  function addIgnoredTag(tag) {
+    var t = normalizeTag(tag);
+    if (!t) return false;
+    var list = getIgnored();
+    var k = tagKey(t);
+    if (list.some(function (x) { return tagKey(x) === k; })) return false;
+    list.push(t);
+    setIgnored(list);
+    return true;
+  }
+  function removeIgnoredTag(tag) {
+    var k = tagKey(tag);
+    setIgnored(getIgnored().filter(function (t) { return tagKey(t) !== k; }));
+  }
   /* ---------- 标签解析 ----------
      只认收藏名称末尾连续的一段 #标签（空白分隔），从后往前扫描，遇到第一个非 # 段即停止。
      标题中间出现的 # 开头文字保留为标题原文，如 GitHub Issue/PR 的 #1978、营销语 The #1 App。
@@ -56,7 +88,7 @@
     return { head: parts.slice(0, i).join(' '), tags: out };
   }
   function parseTags(name) {
-    return splitTrailingTags(name).tags;
+    return splitTrailingTags(name).tags.filter(function (t) { return !isIgnored(t); });
   }
   // 把变更限定在末尾标签段，避免误改标题中间的 # 编号
   function mapTrailingTags(name, fn) {
@@ -588,6 +620,66 @@
     });
   }
 
+  /* ---------- 标签云右键菜单（仅「忽略」一项） ---------- */
+  var ignoreMenuEl = null;
+  var ignoreMenuTag = '';
+  function hideIgnoreMenu() {
+    if (ignoreMenuEl) ignoreMenuEl.classList.remove('show');
+  }
+  function ensureIgnoreMenu() {
+    if (ignoreMenuEl && ignoreMenuEl.isConnected) return ignoreMenuEl;
+    ignoreMenuEl = document.createElement('div');
+    ignoreMenuEl.className = 'context-menu tags-ignore-menu';
+    ignoreMenuEl.id = 'tagsIgnoreMenu';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'tagsIgnoreMenuItem';
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var tag = ignoreMenuTag;
+      hideIgnoreMenu();
+      ignoreTag(tag);
+    });
+    ignoreMenuEl.appendChild(btn);
+    document.body.appendChild(ignoreMenuEl);
+    return ignoreMenuEl;
+  }
+  function showIgnoreMenu(e, tag) {
+    if (!isEnabled()) return;
+    var menu = ensureIgnoreMenu();
+    ignoreMenuTag = tag;
+    menu.querySelector('button').textContent = '忽略 #' + tag;
+    hideFolderMenu(); // 与原有右键菜单互斥，避免两个菜单叠在一起
+    menu.classList.add('show');
+    // 菜单宽度随标签名自适应，按实际尺寸做边界收拢
+    menu.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+  }
+  function ignoreTag(tag) {
+    if (!addIgnoredTag(tag)) return;
+    // 若当前正筛选该标签，先清掉筛选，避免落到普通文本搜索后显示一堆含 #xxx 的标题
+    if (isOnlyTagFilter(tag)) {
+      var input = document.querySelector('#searchInput');
+      if (input) input.value = '';
+      var clear = document.querySelector('#searchClear');
+      if (clear) clear.hidden = true;
+      searchKeyword = '';
+    }
+    rebuildTagIndex();
+    renderBookmarks();
+    renderIgnoredSetting();
+  }
+  // 点击别处 / Esc / 在别处右键：关闭忽略菜单
+  document.addEventListener('click', function (e) {
+    if (ignoreMenuEl && !ignoreMenuEl.contains(e.target)) hideIgnoreMenu();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') hideIgnoreMenu();
+  });
+  document.addEventListener('contextmenu', function (e) {
+    if (ignoreMenuEl && !ignoreMenuEl.contains(e.target)) hideIgnoreMenu();
+  }, true);
+
   /* ---------- 二期：标签云（导航地址下方、网格列数上方，统计全部收藏） ---------- */
   var cloudEl = null;
   var cloudCollapsed = false;
@@ -610,6 +702,15 @@
     // 导航地址（path-crumb）下方、网格列数（grid-toolbar）上方
     crumb.insertAdjacentElement('afterend', cloudEl);
     h.addEventListener('click', toggleCloud);
+    // 标签云内右键：标签上只弹「忽略」菜单；空白处不弹任何菜单（也不冒泡到 .content 的添加菜单）
+    cloudEl.addEventListener('contextmenu', function (e) {
+      if (!isEnabled()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var item = e.target.closest('.tags-cloud-item');
+      if (item && item.dataset.tag) showIgnoreMenu(e, item.dataset.tag);
+      else hideIgnoreMenu();
+    });
     return cloudEl;
   }
   function renderTagCloud() {
@@ -642,6 +743,7 @@
       var chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'tags-cloud-item';
+      chip.dataset.tag = entry.name;
       if (searched.some(function (s) { return tagKey(s) === entry.key; })) chip.classList.add('active');
       chip.title = isOnlyTagFilter(entry.name) ? '再次点击取消筛选 #' + entry.name + '，双击重命名' : '单击筛选 #' + entry.name + '，双击重命名';
       var label = document.createElement('span');
@@ -807,6 +909,91 @@
     return r;
   };
 
+  /* ---------- 设置里的「已忽略标签」折叠区 ---------- */
+  var ignoredDetails = null;
+  function renderIgnoredSetting() {
+    if (!ignoredDetails || !ignoredDetails.isConnected) return;
+    var cnt = ignoredDetails.querySelector('.tags-ignored-count');
+    var list = ignoredDetails.querySelector('.tags-ignored-list');
+    if (!cnt || !list) return;
+    var items = getIgnored();
+    var cb = document.getElementById('settingTagsCheck');
+    var disabled = !!(cb && !cb.checked);
+    cnt.textContent = '已忽略标签（' + items.length + '）';
+    ignoredDetails.classList.toggle('is-disabled', disabled);
+    list.innerHTML = '';
+
+    var add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'bm-tag-add';
+    add.textContent = '+';
+    add.title = '添加要忽略的标签';
+    add.disabled = disabled;
+    add.addEventListener('click', function (e) { e.stopPropagation(); addIgnoredInline(add); });
+    list.appendChild(add);
+
+    items.forEach(function (tag) {
+      var chip = document.createElement('span');
+      chip.className = 'bm-tag';
+      var hash = document.createElement('span');
+      hash.className = 'bm-tag-hash'; hash.textContent = '#';
+      chip.appendChild(hash);
+      chip.appendChild(document.createTextNode(tag));
+      var x = document.createElement('span');
+      x.className = 'bm-tag-x';
+      x.textContent = '×';
+      x.title = '从忽略名单移除 #' + tag;
+      x.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (ignoredDetails.classList.contains('is-disabled')) return;
+        removeIgnoredTag(tag);
+        rebuildTagIndex();
+        renderBookmarks();
+        renderIgnoredSetting();
+      });
+      chip.appendChild(x);
+      list.appendChild(chip);
+    });
+    if (!items.length) {
+      var tip = document.createElement('span');
+      tip.className = 'tags-ignored-empty';
+      tip.textContent = '右键标签云中的标签，可加入忽略名单';
+      list.appendChild(tip);
+    }
+  }
+  function addIgnoredInline(addBtn) {
+    document.querySelectorAll('.bm-tag-input').forEach(function (el) { el.blur(); });
+    var list = addBtn.parentElement;
+    if (!list) return;
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'bm-tag-input';
+    input.placeholder = '输入要忽略的标签，空格分隔，不用加#';
+    input.spellcheck = false;
+    addBtn.style.display = 'none';
+    list.insertBefore(input, addBtn);
+    var ac = null, finished = false;
+    function finish(commit) {
+      if (finished) return;
+      finished = true;
+      if (ac) ac.close();
+      if (commit) {
+        var parts = input.value.trim().split(/\s+/).filter(Boolean).map(normalizeTag).filter(Boolean);
+        var added = false;
+        parts.forEach(function (t) { if (addIgnoredTag(t)) added = true; });
+        if (added) { rebuildTagIndex(); renderBookmarks(); }
+      }
+      renderIgnoredSetting();
+    }
+    ac = attachTagAutocomplete(input, {
+      ownKeys: function () { return getIgnored().map(tagKey); },
+      onEnter: function () { finish(true); },
+      onEscape: function () { finish(false); },
+      onBlur: function () { finish(true); }
+    });
+    input.focus();
+  }
+
   /* ---------- 设置开关（动态插入，不改设置弹窗的 HTML） ---------- */
   function injectSetting() {
     var body = document.querySelector('#settingsModal .modal-body');
@@ -825,7 +1012,11 @@
       '<div class="tags-segment" role="group" aria-label="标签大小写匹配">' +
       '<button type="button" class="tags-seg-btn" data-sensitive="0">不区分</button>' +
       '<button type="button" class="tags-seg-btn" data-sensitive="1">区分</button>' +
-      '</div></div>';
+      '</div></div>' +
+      '<details class="tags-ignored-details">' +
+      '<summary class="tags-ignored-count"></summary>' +
+      '<div class="tags-ignored-list"></div>' +
+      '</details>';
     // 放在「检查更新」上面，与另外两个功能开关归为一组，不落到更新检测下面
     var update = body.querySelector('.update-check');
     if (update) {
@@ -838,6 +1029,7 @@
     var cb = document.getElementById('settingTagsCheck');
     var caseRow = box.querySelector('.tags-case-row');
     var caseBtns = box.querySelectorAll('.tags-seg-btn');
+    ignoredDetails = box.querySelector('.tags-ignored-details');
     function syncCaseUI() {
       var sensitive = isCaseSensitive();
       for (var i = 0; i < caseBtns.length; i++) {
@@ -845,10 +1037,11 @@
         caseBtns[i].setAttribute('aria-pressed', active === sensitive ? 'true' : 'false');
       }
     }
-    // 标签功能关闭时，大小写选项也置灰，避免误以为还生效
+    // 标签功能关闭时，大小写选项与忽略名单也置灰，避免误以为还生效
     function syncEnabledUI() {
       caseRow.classList.toggle('is-disabled', !cb.checked);
       for (var i = 0; i < caseBtns.length; i++) caseBtns[i].disabled = !cb.checked;
+      renderIgnoredSetting();
     }
     cb.checked = isEnabled();
     cb.addEventListener('change', function () {
@@ -864,6 +1057,7 @@
         syncCaseUI();
         rebuildTagIndex();
         renderBookmarks();
+        renderIgnoredSetting();
       });
     }
     syncCaseUI();
