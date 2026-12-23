@@ -18,15 +18,15 @@
 .bm-tag {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   font-size: 11px;
   font-weight: 500;
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 2px 6px;
-  line-height: 1.2;
+  border-radius: 7px;
+  padding: 1px 5px;
+  line-height: 1.1;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -37,9 +37,17 @@
 .bm-tag:hover { background: var(--primary); color: #fff; }
 .bm-tag:hover .bm-tag-x { color: #fff; }
 
+/* # 号淡化；命中或 hover 时恢复继承色 */
+.bm-tag-hash,
+.tags-cloud-hash { color: var(--muted); opacity: .75; }
+.bm-tag.active .bm-tag-hash,
+.tags-cloud-item.active .tags-cloud-hash { color: inherit; opacity: .85; }
+.bm-tag:hover .bm-tag-hash,
+.tags-cloud-item:hover .tags-cloud-hash { color: inherit; opacity: .85; }
+
 /* 标签上的移除按钮：常态淡显，hover 时随 chip 一起变白 */
 .bm-tag-x {
-  font-size: 11px;
+  font-size: 10px;
   line-height: 1;
   color: var(--muted);
   padding: 0 1px;
@@ -48,18 +56,18 @@
 
 /* 添加标签按钮：无标签时也能看到入口，hover 才明显 */
 .bm-tag-add {
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
   color: var(--muted);
   background: transparent;
   border: 1px dashed var(--border);
-  border-radius: 9px;
-  padding: 2px 7px;
+  border-radius: 7px;
+  padding: 1px 5px;
   cursor: pointer;
 }
 .bm-tag-add:hover { color: var(--primary); border-color: var(--primary); }
 
-/* 打标时的行内输入框：与 chip 同字号、同高度，不弹窗 */
+/* 打标时的行内输入框：与 chip 同字号，保持原外圈尺寸与宽度以容纳长提示 */
 .bm-tag-input {
   width: 144px;
   max-width: 100%;
@@ -152,25 +160,25 @@
 }
 .tags-cloud-empty { font-size: 11px; color: var(--muted); }
 .tags-cloud-item {
-  display: inline-flex; align-items: center; gap: 3px;
-  font-size: 11px; line-height: 1.2;
-  padding: 2px 6px;
+  display: inline-flex; align-items: center; gap: 2px;
+  font-size: 11px; line-height: 1.1;
+  padding: 1px 5px;
   color: var(--text); background: var(--bg);
-  border: 1px solid var(--border); border-radius: 9px;
+  border: 1px solid var(--border); border-radius: 7px;
   cursor: pointer; white-space: nowrap;
 }
 .tags-cloud-item:hover,
 .tags-cloud-item.active {
   color: var(--primary); border-color: var(--primary); background: var(--primary-light);
 }
-.tags-cloud-item b { font-weight: 400; font-size: 10px; color: var(--muted); }
+.tags-cloud-item b { font-weight: 400; font-size: 9px; color: var(--muted); }
 /* 删除按钮收在标签圈内：只有点 × 才触发删除 */
 .tags-cloud-del {
-  font-size: 10px; line-height: 1; color: var(--muted);
+  font-size: 9px; line-height: 1; color: var(--muted);
   padding: 0 1px; cursor: pointer;
 }
 .tags-cloud-del:hover { font-weight: 700; color: var(--danger); }
-/* 双击标签后的就地输入框：与标签同字号、同高度 */
+/* 双击标签后的就地输入框：与标签同字号，保持原外圈尺寸 */
 .tags-cloud-input {
   width: 110px; max-width: 100%;
   font-size: 11px; line-height: 1.2;

@@ -127,7 +127,10 @@
       chip.className = 'bm-tag';
       // 当前搜索命中该标签时才高亮，其余与标签云一致为灰色
       if (searched.some(function (s) { return tagKey(s) === tagKey(tag); })) chip.classList.add('active');
-      chip.textContent = '#' + tag;
+      var hash = document.createElement('span');
+      hash.className = 'bm-tag-hash'; hash.textContent = '#';
+      chip.appendChild(hash);
+      chip.appendChild(document.createTextNode(tag));
       chip.title = isOnlyTagFilter(tag) ? '再次点击取消筛选 #' + tag : '点击筛选 #' + tag;
       chip.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -637,7 +640,10 @@
       if (searched.some(function (s) { return tagKey(s) === entry.key; })) chip.classList.add('active');
       chip.title = isOnlyTagFilter(entry.name) ? '再次点击取消筛选 #' + entry.name + '，双击重命名' : '单击筛选 #' + entry.name + '，双击重命名';
       var label = document.createElement('span');
-      label.textContent = '#' + entry.name;
+      var hash = document.createElement('span');
+      hash.className = 'tags-cloud-hash'; hash.textContent = '#';
+      label.appendChild(hash);
+      label.appendChild(document.createTextNode(entry.name));
       chip.appendChild(label);
       var count = document.createElement('b');
       count.textContent = String(entry.count);
@@ -648,18 +654,30 @@
       del.addEventListener('click', function (e) { e.stopPropagation(); openDeleteTag(entry.name); });
       chip.appendChild(del);
 
-      // 单击延迟执行，双击时取消筛选改为就地重命名
+      // 单击延迟执行，连续两次快速点击（短窗口内）改为就地重命名。
+      // 双击判定不依赖浏览器原生 dblclick（系统默认间隔约 500ms，点一次筛选后紧接着点取消会被误判为双击），
+      // 而用自定义 200ms 窗口：筛选生效需要 200ms，因此看到筛选结果后再点取消不会落入双击窗口。
+      var CLICK_MS = 200;
       var clickTimer = null;
+      var lastClickAt = 0;
       chip.addEventListener('click', function (e) {
         e.stopPropagation();
         if (e.target.closest('.tags-cloud-del')) return; // × 自己已处理
+        var now = Date.now();
+        var isDouble = lastClickAt && now - lastClickAt <= CLICK_MS;
+        lastClickAt = now;
+        if (isDouble) {
+          if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+          lastClickAt = 0;
+          startCloudTagEdit(entry, chip);
+          return;
+        }
         if (clickTimer) clearTimeout(clickTimer);
-        clickTimer = setTimeout(function () { clickTimer = null; searchByTag(entry.name); }, 220);
+        clickTimer = setTimeout(function () { clickTimer = null; searchByTag(entry.name); }, CLICK_MS);
       });
       chip.addEventListener('dblclick', function (e) {
+        // 只阻止原生双击冒泡到卡片/目录树，不在此触发重命名（由上面的短窗口判定）
         e.preventDefault(); e.stopPropagation();
-        if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
-        startCloudTagEdit(entry, chip);
       });
       list.appendChild(chip);
     });
