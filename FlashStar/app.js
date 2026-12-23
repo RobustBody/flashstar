@@ -961,8 +961,8 @@ async function retryBrowserSync() {
 
   bookmarkWriteSupported = true;
   hideCompatBanner();
-  clearLocalEdit(); // 即将写回浏览器，不再需要本地副本
   await syncToBrowser();
+  clearLocalEdit(); // 写回成功后才清理本地副本，失败时保留以便重试
 
   if (btn) { btn.disabled = false; btn.textContent = "重试同步"; }
   if (!bookmarkWriteSupported) return false; // 同步中被判定仍然不可写
@@ -4060,8 +4060,21 @@ async function init() {
         enterLocalEditMode();
       }
     } else {
-      clearLocalEdit();
-      hideCompatBanner();
+      const local = readLocalEdit();
+      if (local) {
+        // 浏览器已可写，但只读期整理的本地副本仍在：不静默删除，
+        // 载入副本让用户选「重试同步」写回浏览器，或「重新读取浏览器」丢弃。
+        data.folders = local.folders;
+        data.bookmarks = local.bookmarks;
+        data.rootOrder = Array.isArray(local.rootOrder) ? local.rootOrder.slice() : [];
+        normalizeOrder();
+        showCompatBanner("检测到浏览器已可写，已载入此前在本地整理的副本（"
+          + fmtTime(new Date(local.savedAt)) + " 保存）。点「重试同步」把副本写回浏览器，点「重新读取浏览器」丢弃副本。");
+        setSaveState("已载入本地整理副本 · 待同步回浏览器", "warn");
+      } else {
+        clearLocalEdit();
+        hideCompatBanner();
+      }
     }
   } else {
     // 直接双击 HTML：回退到本地存储
