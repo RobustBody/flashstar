@@ -339,7 +339,8 @@ body {
   width: auto; max-width: 100%;
   min-width: 60px;
   box-sizing: border-box;
-  padding: 0 4px;
+  /* 与 .bm-name.editable / .bm-url.editable 的 padding 一致，进入编辑时文字起点不位移 */
+  padding: 0 2px;
   border: 0;
   box-shadow: 0 0 0 1px var(--primary);
   margin: 0;
