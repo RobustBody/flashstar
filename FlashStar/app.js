@@ -3171,6 +3171,41 @@ $("#settingJumpImport").addEventListener("change", (e) => {
 // 关闭设置弹窗
 $("#settingsClose").addEventListener("click", () => $("#settingsModal").classList.remove("show"));
 
+/* 设置弹窗内容区可滚动：展开折叠项后仅在其未完整可见时滚入视野
+   - 展开内容在当前可视区已完整显示时，不做滚动
+   - 折叠项整体能放下但被截断时，居中显示完整内容
+   - 折叠项比可视区高时，把展开标题（summary）滚到可视区中间
+   - 展开后稍作延迟再平滑滚动，让展开动作先呈现
+   - 用捕获阶段监听 toggle（该事件不冒泡），动态插入的标签忽略名单同样生效 */
+(function () {
+  const body = document.querySelector("#settingsModal .modal-body");
+  if (!body) return;
+  body.addEventListener("toggle", (e) => {
+    const d = e.target;
+    if (!d || d.tagName !== "DETAILS" || !d.open) return;
+    setTimeout(() => {
+      if (!d.open) return;
+      const cRect = body.getBoundingClientRect();
+      const dRect = d.getBoundingClientRect();
+      if (dRect.top >= cRect.top - 1 && dRect.bottom <= cRect.bottom + 1) return;
+      const sRect = (d.querySelector("summary") || d).getBoundingClientRect();
+      const maxScroll = body.scrollHeight - body.clientHeight;
+      let target;
+      if (dRect.height <= cRect.height) {
+        target = body.scrollTop + (dRect.top - cRect.top) - (cRect.height - dRect.height) / 2;
+      } else {
+        target = body.scrollTop + (sRect.top - cRect.top) - cRect.height / 2;
+      }
+      target = Math.max(0, Math.min(target, maxScroll));
+      if (typeof body.scrollTo === "function") {
+        body.scrollTo({ top: target, behavior: "smooth" });
+      } else {
+        body.scrollTop = target;
+      }
+    }, 80);
+  }, true);
+})();
+
 /* ============================================================
    设置：底部操作提示是否常显示（默认常显示）
    - 提示整行是一个 footer div，隐藏即给它加 hidden 属性

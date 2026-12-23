@@ -483,6 +483,12 @@ body {
 .modal-btn.primary:hover { opacity: 0.88; color: #fff; }
 
 /* ---------- 设置弹窗：复选框项 ---------- */
+/* 内容较多时仅滚动内容区，标题与关闭按钮保持可见（与备份弹窗限高风格一致） */
+#settingsModal .modal-body {
+  max-height: calc(82vh - 110px);
+  overflow-y: auto;
+  padding-right: 6px;
+}
 .setting-item {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 12px;
