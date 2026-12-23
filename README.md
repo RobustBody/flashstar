@@ -54,8 +54,16 @@ Chrome / 其他 Chromium 用户：
 
 ## 许可证
 
-本项目采用 [GNU General Public License v3.0](LICENSE) 开源。
+本项目采用 [GNU General Public License v3.0](LICENSE) 开源，并附加了依据 GPL-3.0 第 7 条的「商标与品牌保留」条款。
 
 Copyright (c) 2026 RobustBody
 
-你可以自由使用、修改和分发本项目，但须遵守 GPL-3.0 的条款。
+你可以自由使用、修改和分发本项目，但须遵守 GPL-3.0 的条款及 LICENSE 顶部的附加条款。
+
+GPL-3.0 中文参考译本见 [GNU 官网](https://www.gnu.org/licenses/gpl-3.0.zh-cn.html)（译本仅供参考，以英文原文为准）。
+
+### 商标与品牌保留 / Trademark and Brand Reservation
+
+「FlashStar·闪电星」名称、全部图标与品牌视觉素材（`FlashStar/icon16/32/48/128.png`、`assets/icon128.png`、`assets/logo300.png`）及相关品牌标识为作者保留权利，不包含在 GPL-3.0 授权范围内。你可以自由 fork、修改和分发源代码，但衍生版本须使用不同的名称与图标，不得暗示由原作者发布或背书；原作者署名须保留。
+
+The name "FlashStar·闪电星", all icon and brand visual assets (`FlashStar/icon16/32/48/128.png`, `assets/icon128.png`, `assets/logo300.png`) and related brand identifiers are reserved rights of the author and are excluded from the GPL-3.0 license. You may freely fork, modify and redistribute the source code, but derivative works must use a different name and different icons, must not imply publication or endorsement by the original author, and must retain attribution to the original author.
