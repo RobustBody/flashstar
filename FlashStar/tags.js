@@ -37,26 +37,33 @@
   function tagKey(s) {
     return isCaseSensitive() ? String(s) : String(s).toLowerCase();
   }
-  // 标签正则的标志：global 表示是否全局匹配；不区分大小写时追加 i
-  function tagReFlags(global) {
-    return (global ? 'g' : '') + (isCaseSensitive() ? '' : 'i');
-  }
-
   /* ---------- 标签解析 ----------
-     规则：# 前必须是行首或空白，# 后是连续的非空白、非 # 字符。
-     这样 "C# 教程" 里的 C# 不会被当成标签（# 前是 C，不是空白）。 */
-  var TAG_RE = /(?:^|\s)#([^\s#]+)/g;
-  function parseTags(name) {
-    if (!name || typeof name !== 'string') return [];
-    var out = [], m;
-    TAG_RE.lastIndex = 0;
-    while ((m = TAG_RE.exec(name)) !== null) {
-      if (out.indexOf(m[1]) < 0) out.push(m[1]);
+     只认收藏名称末尾连续的一段 #标签（空白分隔），从后往前扫描，遇到第一个非 # 段即停止。
+     标题中间出现的 # 开头文字保留为标题原文，如 GitHub Issue/PR 的 #1978、营销语 The #1 App。
+     用户通过 + 或手写添加的标签都追加在末尾，因此末尾连续段与手动打标行为一致。 */
+  var TRAILING_TAG_RE = /^#([^\s#]+)$/;
+  function splitTrailingTags(name) {
+    var parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    var raw = [];
+    var i = parts.length;
+    while (i > 0 && TRAILING_TAG_RE.test(parts[i - 1])) {
+      raw.push(parts[i - 1].slice(1));
+      i--;
     }
-    return out;
+    raw.reverse();
+    var out = [];
+    raw.forEach(function (t) { if (out.indexOf(t) < 0) out.push(t); });
+    return { head: parts.slice(0, i).join(' '), tags: out };
   }
-  function escapeRe(s) {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  function parseTags(name) {
+    return splitTrailingTags(name).tags;
+  }
+  // 把变更限定在末尾标签段，避免误改标题中间的 # 编号
+  function mapTrailingTags(name, fn) {
+    var split = splitTrailingTags(name);
+    if (!split.tags.length) return String(name || '');
+    var tags = fn(split.tags.slice()).map(function (t) { return '#' + t; });
+    return (split.head ? split.head + (tags.length ? ' ' : '') : '') + tags.join(' ');
   }
   function normalizeTag(s) {
     return String(s || '').trim().replace(/^#+/, '').trim();
@@ -367,8 +374,12 @@
 
   async function removeTag(bm, tag) {
     if (!await backupBefore('移除标签 #' + tag)) return;
-    var re = new RegExp('(^|\\s)#' + escapeRe(tag) + '(?=\\s|$)', isCaseSensitive() ? '' : 'i');
-    bm.name = (bm.name || '').replace(re, '').replace(/\s+/g, ' ').trim();
+    var before = bm.name || '';
+    var after = mapTrailingTags(before, function (tags) {
+      return tags.filter(function (t) { return tagKey(t) !== tagKey(tag); });
+    });
+    if (after === before) return;
+    bm.name = after;
     save();
     renderBookmarks();
   }
@@ -399,39 +410,33 @@
   }
 
   function removeTagsFrom(bms, tags) {
+    var keys = tags.map(tagKey);
     var changed = 0;
-    tags.forEach(function (tag) {
-      var re = new RegExp('(^|\\s)#' + escapeRe(tag) + '(?=\\s|$)', tagReFlags(true));
-      bms.forEach(function (bm) {
-        var before = bm.name || '';
-        var after = before.replace(re, '').replace(/\s+/g, ' ').trim();
-        if (after !== before) { bm.name = after; changed++; }
+    bms.forEach(function (bm) {
+      var before = bm.name || '';
+      var after = mapTrailingTags(before, function (own) {
+        return own.filter(function (t) { return keys.indexOf(tagKey(t)) < 0; });
       });
+      if (after !== before) { bm.name = after; changed++; }
     });
     return changed;
   }
 
-  function dedupeTags(name) {
-    var seen = {}, out = [];
-    String(name || '').split(/\s+/).forEach(function (part) {
-      if (!part) return;
-      if (/^#[^\s#]+$/.test(part)) {
-        var k = tagKey(part.slice(1));
-        if (seen[k]) return;
-        seen[k] = 1;
-      }
-      out.push(part);
-    });
-    return out.join(' ');
-  }
-
   function renameTagsIn(bms, oldTag, newTag) {
-    var re = new RegExp('(^|\\s)#' + escapeRe(oldTag) + '(?=\\s|$)', tagReFlags(true));
+    var oldKey = tagKey(oldTag);
     var changed = 0;
     bms.forEach(function (bm) {
       var before = bm.name || '';
-      var after = before.replace(re, function (m, p1) { return p1 + '#' + newTag; });
-      if (after !== before) { bm.name = dedupeTags(after); changed++; }
+      var after = mapTrailingTags(before, function (own) {
+        var renamed = own.map(function (t) { return tagKey(t) === oldKey ? newTag : t; });
+        var seen = {}, out = [];
+        renamed.forEach(function (t) {
+          var k = tagKey(t);
+          if (!seen[k]) { seen[k] = 1; out.push(t); }
+        });
+        return out;
+      });
+      if (after !== before) { bm.name = after; changed++; }
     });
     return changed;
   }
@@ -766,6 +771,9 @@
     var residue = kw.replace(/#([^\s#]+)/g, '').trim();
     if (residue) return origCurrent();          // 混合文字仍走原逻辑
     var wanted = hashParts.map(function (s) { return tagKey(s.slice(1)); });
+    if (!tagIndex) rebuildTagIndex();
+    // 搜索词里的 # 项若不属于末尾标签（如标题中间的编号 #1978），退回原文本搜索
+    if (wanted.some(function (w) { return !tagIndex.has(w); })) return origCurrent();
 
     var items = [];
     var allowed = currentFolderId === null ? null : new Set(collectFolderTreeIds(currentFolderId));
