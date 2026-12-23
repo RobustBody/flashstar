@@ -3494,21 +3494,14 @@ $("#bookmarkList").addEventListener("contextmenu", (e) => {
   if (card) {
     openFolderMenu(e, { folderId: card.dataset.folderId, parentId: currentFolderId, area: "card" });
   } else if (e.target.closest(".bookmark-item")) {
-    e.stopPropagation(); // 收藏链接保留浏览器默认菜单
+    e.stopPropagation(); // 收藏卡片保留浏览器默认菜单（可复制名称/网址等）
     return;
   } else {
     openFolderMenu(e, { folderId: null, parentId: currentFolderId, area: "card" });
   }
 });
 
-// 当前目录标题/路径：右键 → 在当前目录下添加文件夹
-["#currentFolderName", "#currentFolderPath"].forEach(sel => {
-  $(sel).addEventListener("contextmenu", (e) => {
-    openFolderMenu(e, { folderId: null, parentId: currentFolderId, area: "card" });
-  });
-});
-
-// 左侧树：右键文件夹 → 编辑 / 删除 / 添加（在其下级末尾）；右键根目录或空白处 → 仅添加
+// 左侧树：右键文件夹 → 编辑 / 删除 / 添加（在其下级末尾）；右键根目录或树内空白 → 仅添加
 $("#treeRoot").addEventListener("contextmenu", (e) => {
   const row = e.target.closest(".tree-row");
   if (!row || row.dataset.id === ROOT_ID) {
@@ -3521,17 +3514,6 @@ $("#treeRoot").addEventListener("contextmenu", (e) => {
     parentId: row.dataset.id,
     area: "tree"
   });
-});
-
-// 右侧其它空白区域（含空目录提示、标题栏留白）：同样视为在当前目录下添加
-$(".content").addEventListener("contextmenu", (e) => {
-  if (e.target.closest(".grid-toolbar")) return;
-  openFolderMenu(e, { folderId: null, parentId: currentFolderId, area: "card" });
-});
-
-// 左侧树的留白区域：右键视为在根目录添加
-$(".sidebar").addEventListener("contextmenu", (e) => {
-  openFolderMenu(e, { folderId: null, parentId: null, area: "tree" });
 });
 
 // 点击空白处 / Esc / 滚动 / 窗口失焦：关闭右键菜单

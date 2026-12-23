@@ -702,14 +702,17 @@
     // 导航地址（path-crumb）下方、网格列数（grid-toolbar）上方
     crumb.insertAdjacentElement('afterend', cloudEl);
     h.addEventListener('click', toggleCloud);
-    // 标签云内右键：标签上只弹「忽略」菜单；空白处不弹任何菜单（也不冒泡到 .content 的添加菜单）
+    // 标签云内右键：标签上弹「忽略」菜单；其余区域放行浏览器默认菜单（可选中复制文字）
     cloudEl.addEventListener('contextmenu', function (e) {
       if (!isEnabled()) return;
-      e.preventDefault();
-      e.stopPropagation();
       var item = e.target.closest('.tags-cloud-item');
-      if (item && item.dataset.tag) showIgnoreMenu(e, item.dataset.tag);
-      else hideIgnoreMenu();
+      if (item && item.dataset.tag) {
+        e.preventDefault();
+        e.stopPropagation();
+        showIgnoreMenu(e, item.dataset.tag);
+      } else {
+        hideIgnoreMenu();
+      }
     });
     return cloudEl;
   }
