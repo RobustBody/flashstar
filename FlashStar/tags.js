@@ -640,10 +640,7 @@
       if (searched.some(function (s) { return tagKey(s) === entry.key; })) chip.classList.add('active');
       chip.title = isOnlyTagFilter(entry.name) ? '再次点击取消筛选 #' + entry.name + '，双击重命名' : '单击筛选 #' + entry.name + '，双击重命名';
       var label = document.createElement('span');
-      var hash = document.createElement('span');
-      hash.className = 'tags-cloud-hash'; hash.textContent = '#';
-      label.appendChild(hash);
-      label.appendChild(document.createTextNode(entry.name));
+      label.textContent = '#' + entry.name;
       chip.appendChild(label);
       var count = document.createElement('b');
       count.textContent = String(entry.count);

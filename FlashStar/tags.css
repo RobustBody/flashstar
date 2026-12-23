@@ -37,13 +37,10 @@
 .bm-tag:hover { background: var(--primary); color: #fff; }
 .bm-tag:hover .bm-tag-x { color: #fff; }
 
-/* # 号淡化；命中或 hover 时恢复继承色 */
-.bm-tag-hash,
-.tags-cloud-hash { color: var(--muted); opacity: .75; }
-.bm-tag.active .bm-tag-hash,
-.tags-cloud-item.active .tags-cloud-hash { color: inherit; opacity: .85; }
-.bm-tag:hover .bm-tag-hash,
-.tags-cloud-item:hover .tags-cloud-hash { color: inherit; opacity: .85; }
+/* 卡片 chip 的 # 号淡化；命中或 hover 时恢复继承色（标签云 # 与标签名同色，不淡化） */
+.bm-tag-hash { color: var(--muted); opacity: .75; }
+.bm-tag.active .bm-tag-hash { color: inherit; opacity: .85; }
+.bm-tag:hover .bm-tag-hash { color: inherit; opacity: .85; }
 
 /* 标签上的移除按钮：常态淡显，hover 时随 chip 一起变白 */
 .bm-tag-x {
