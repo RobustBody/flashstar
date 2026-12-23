@@ -699,7 +699,8 @@ body {
   flex: 0 0 auto; width: 18px; height: 18px;
   accent-color: var(--primary); cursor: pointer;
 }
-.bookmark-item.selected { border-color: var(--primary); background: var(--primary-light); }
+.bookmark-item.selected,
+.bookmark-item.focused { border-color: var(--primary); background: var(--primary-light); }
 
 /* ---------- 导出 / 批量移动弹窗中的下拉框 ---------- */
 select.modal-input { appearance: auto; cursor: pointer; }

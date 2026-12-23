@@ -691,6 +691,7 @@ let multiSelectMode = false;  // 多选模式
 let searchKeyword = "";       // 当前目录搜索关键词（名称 / URL / 文件夹名）
 const selectedKeys = new Set(); // 选中项：bm:<id> / folder:<id>
 let selectionAnchor = null;     // Shift 范围选择的锚点项 key（普通点击更新）
+let focusedBookmarkId = null;   // 单击卡片空白选中的单个收藏 id（独立于多选勾选，供 Ctrl+C/V 使用）
 
 /** 选中项 key */
 function itemKey(type, id) { return type + ":" + id; }
@@ -1626,6 +1627,13 @@ function syncSelectionUI() {
       : (li.dataset.id ? itemKey("bm", li.dataset.id) : "");
     li.classList.toggle("selected", !!key && selectedKeys.has(key));
   });
+  // 单个收藏的单击选中态：数据已不存在时自动清除，避免残留高亮
+  if (focusedBookmarkId && !data.bookmarks.some(b => b.id === focusedBookmarkId)) {
+    focusedBookmarkId = null;
+  }
+  document.querySelectorAll(".bookmark-item:not(.folder-card)").forEach(li => {
+    li.classList.toggle("focused", !!focusedBookmarkId && li.dataset.id === focusedBookmarkId);
+  });
 }
 
 /** 更新右上角状态文字：共 N 项 · M 列 */
@@ -1858,6 +1866,15 @@ function buildBookmarkItem(bm, path = "") {
     check.addEventListener("click", e => onItemCheckClick(check, e));
     li.insertBefore(check, li.firstChild);
   }
+
+  // 单击卡片空白区域：选中该收藏（高亮），供 Ctrl+C 复制「名称\n网址」。
+  // 名称/网址单击仍是行内编辑、双击空白仍是打开链接，均不受影响。
+  li.addEventListener("click", (e) => {
+    if (multiSelectMode && selectedKeys.size > 0) return;
+    if (e.target.closest(".editable, .inline-input, .bm-actions, .item-check, .bm-tag, .bm-tag-add, button, input, a")) return;
+    focusedBookmarkId = bm.id;
+    syncSelectionUI();
+  });
 
   // 双击卡片空白区域：在新标签页打开该收藏。多选模式下同样允许（勾选靠复选框，
   // 双击空白不影响选中状态），避免"进入多选后就无法双击打开链接"。
@@ -3536,9 +3553,75 @@ $("#treeRoot").addEventListener("contextmenu", (e) => {
 // 点击空白处 / Esc / 滚动 / 窗口失焦：关闭右键菜单
 document.addEventListener("click", (e) => {
   if (!folderMenu.contains(e.target)) hideFolderMenu();
+  if (!e.target.closest(".bookmark-item") && focusedBookmarkId) {
+    focusedBookmarkId = null;
+    syncSelectionUI();
+  }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") hideFolderMenu();
+  if (e.key === "Escape") {
+    hideFolderMenu();
+    if (focusedBookmarkId) { focusedBookmarkId = null; syncSelectionUI(); }
+  }
+});
+
+/* ============================================================
+   单个收藏的 Ctrl+C / Ctrl+V：纯剪贴板交互，零新增权限
+   Ctrl+C：单击选中收藏后，复制「第一行名称、第二行网址」到剪贴板
+   Ctrl+V：在当前目录识别两行且第二行是网址的内容，新建收藏
+   ============================================================ */
+function isTextInputTarget(el) {
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+}
+function isPasteUrl(s) {
+  if (!s || /\s/.test(s)) return false;
+  try {
+    const u = new URL(s);
+    return /^(https?|ftp|mailto|tel|chrome|edge|file|about):$/i.test(u.protocol);
+  } catch (err) { return false; }
+}
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+  if (isTextInputTarget(e.target)) return;
+  const sel = window.getSelection();
+  if (sel && sel.toString()) return; // 有文本选区时走浏览器原生复制
+  if ((e.key || "").toLowerCase() !== "c" || !focusedBookmarkId) return;
+  const bm = data.bookmarks.find(b => b.id === focusedBookmarkId);
+  if (!bm) return;
+  e.preventDefault();
+  const text = bm.name + "\n" + bm.url;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => setSaveState("已复制收藏名称与网址", "ok"))
+      .catch(() => setSaveState("复制失败，请手动选中文字复制", "warn"));
+  } else {
+    setSaveState("当前环境不支持剪贴板写入", "warn");
+  }
+});
+document.addEventListener("paste", (e) => {
+  if (isTextInputTarget(e.target)) return;
+  const cd = e.clipboardData;
+  if (!cd) return;
+  const raw = cd.getData("text/plain");
+  if (!raw) return;
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n").map(s => s.trim());
+  if (lines.length !== 2 || !lines[0] || !isPasteUrl(lines[1])) return;
+  e.preventDefault();
+  (async () => {
+    const ids = collectAllIds();
+    if (!await backupBefore("粘贴新增收藏")) return;
+    data.bookmarks.push({
+      id: genId(ids, "bm"),
+      name: lines[0],
+      url: lines[1],
+      folderId: effectiveTargetId(currentFolderId)
+    });
+    focusedBookmarkId = null;
+    renderTree();
+    renderBookmarks();
+    save();
+    setSaveState("已粘贴新增收藏：" + lines[0], "ok");
+  })();
 });
 window.addEventListener("scroll", hideFolderMenu, true);
 window.addEventListener("blur", hideFolderMenu);
