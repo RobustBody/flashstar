@@ -651,10 +651,10 @@
       del.addEventListener('click', function (e) { e.stopPropagation(); openDeleteTag(entry.name); });
       chip.appendChild(del);
 
-      // 单击延迟执行，连续两次快速点击（短窗口内）改为就地重命名。
-      // 双击判定不依赖浏览器原生 dblclick（系统默认间隔约 500ms，点一次筛选后紧接着点取消会被误判为双击），
-      // 而用自定义 200ms 窗口：筛选生效需要 200ms，因此看到筛选结果后再点取消不会落入双击窗口。
-      var CLICK_MS = 200;
+      // 单击延迟执行，连续两次在 400ms 内的点击改为就地重命名。
+      // 双击判定不依赖浏览器原生 dblclick（其间隔由操作系统决定，网页无法读取或设置），
+      // 使用自定义 400ms 窗口：筛选生效需要 400ms，因此看到筛选结果后再点取消不会落入双击窗口。
+      var CLICK_MS = 400;
       var clickTimer = null;
       var lastClickAt = 0;
       chip.addEventListener('click', function (e) {
