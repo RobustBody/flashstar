@@ -299,6 +299,10 @@ body {
   cursor: text;
   border-radius: 4px;
   padding: 0 2px;
+  /* 卡片是 draggable=true，Chromium/Edge 会把其内文本默认视为不可选（user-select: none），
+     导致右键全选只产生空 Selection、原生菜单「复制」不可用；显式放开文本选择。 */
+  user-select: text;
+  -webkit-user-select: text;
 }
 .bm-name.editable:hover, .bm-url.editable:hover { background: var(--primary-light); }
 /* 只有名称/URL 是文本光标；卡片其他区域（含图标、空白）保持抓取手势 */

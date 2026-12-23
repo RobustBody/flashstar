@@ -1799,6 +1799,23 @@ function buildBookmarkItem(bm, path = "") {
     e.stopPropagation();
     startInlineEdit(urlEl, "url", bm, e);
   });
+  // 右键名称/网址：在 mousedown 阶段全选该段文字，浏览器原生菜单即可直接「复制」完整名称或网址。
+  // 必须在 mousedown（而非 contextmenu）设置：浏览器在右键按下时就会决定选区与菜单项可用性，
+  // 到 contextmenu 再设置已来不及，原生菜单里的「复制」仍不可用。
+  function selectWholeTextOnRightClick(e) {
+    if (e.button !== 2) return; // 仅右键
+    const el = e.currentTarget;
+    const sel = window.getSelection();
+    if (!sel) return;
+    // 用户已在本元素内拖选出局部文字时，保留其选区，不覆盖
+    if (!sel.isCollapsed && el.contains(sel.anchorNode) && el.contains(sel.focusNode)) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+  nameEl.addEventListener("mousedown", selectWholeTextOnRightClick, true);
+  urlEl.addEventListener("mousedown", selectWholeTextOnRightClick, true);
 
   // 左侧图标（占两行高）+ 右侧名称/URL 列（左对齐）
   const info = document.createElement("div");
