@@ -84,7 +84,10 @@
     }
     raw.reverse();
     var out = [];
-    raw.forEach(function (t) { if (out.indexOf(t) < 0) out.push(t); });
+    // 去重跟随「大小写匹配」开关，与标签索引、搜索、chip 渲染保持一致
+    raw.forEach(function (t) {
+      if (!out.some(function (x) { return tagKey(x) === tagKey(t); })) out.push(t);
+    });
     return { head: parts.slice(0, i).join(' '), tags: out };
   }
   function parseTags(name) {

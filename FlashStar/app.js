@@ -472,7 +472,7 @@ async function readBrowserBookmarks() {
   });
 
   if (!ROOT_CHROME_ID && browserRoots.length) ROOT_CHROME_ID = browserRoots[0].chromeId;
-  const rootOrder = data.rootOrder; // walk 已按浏览器原始顺序写入 data.rootOrder
+  const rootOrder = data.rootOrder; // 顶层混合顺序沿用当前 data.rootOrder；各目录原始顺序由 walk 写入对应父对象的 childOrder
   return { folders, bookmarks, rootOrder };
 }
 
@@ -2662,8 +2662,8 @@ $("#realtimeSearch").addEventListener("change", (e) => {
   writeRealtimeSearch(e.target.checked);
 });
 
-// 拖拽收藏时 dragstart 写入了 text/plain；若松手在搜索框上，部分内核会把该文本
-// drop 进输入框并触发 input，误以为在搜索。这里阻止搜索框接收任何拖拽落入。
+// 拖拽收藏时 dragstart 只写自定义 MIME（application/x-flashstar-drag），不写 text/plain；
+// 这里仍阻止搜索框接收任何拖拽落入，避免外部文本等被 drop 进输入框触发误搜索。
 $("#searchInput").addEventListener("dragover", (e) => { e.preventDefault(); });
 $("#searchInput").addEventListener("drop", (e) => { e.preventDefault(); });
 // 真正执行搜索：把输入框当前值写进 searchKeyword 再渲染（避免输入过程中频繁重建列表）
