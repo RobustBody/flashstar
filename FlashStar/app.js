@@ -3247,6 +3247,23 @@ settingFooterAlways.addEventListener("change", (e) => applyFooterAlways(e.target
 // 初始化：按持久化状态套用（默认常显示）
 applyFooterAlways(readSettingFooterAlways());
 
+// 底部提示：默认只显示一行卡片；点击「▾ 点击查看更多操作提示」原地展开为多行
+(function () {
+  const btn = $("#footerMoreBtn");
+  const arrow = $("#footerArrow");
+  const label = $("#footerMoreText");
+  if (!btn) return;
+  const setExpanded = (expanded) => {
+    tipsFooterEl.classList.toggle("expanded", expanded);
+    btn.classList.toggle("open", expanded);
+    btn.title = expanded ? "折叠操作提示" : "查看更多操作提示";
+    if (arrow) arrow.textContent = expanded ? "▴" : "▾";
+    if (label) label.textContent = expanded ? "点击折叠" : "点击查看更多操作提示";
+  };
+  btn.addEventListener("click", () => setExpanded(!tipsFooterEl.classList.contains("expanded")));
+  footerHideBtn.addEventListener("click", () => setExpanded(false));
+})();
+
 
 /* ============================================================
    备份/回退面板事件

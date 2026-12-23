@@ -113,6 +113,7 @@
 
   <!-- ================= 底部 ================= -->
   <footer class="app-footer" id="tipsFooter">
+    <div class="footer-scroll" id="footerRow">
     <span class="h-group">
       <span><span class="key-hint">单击名称或链接</span> 直接修改</span>
       <span><span class="key-hint">Enter</span> 保存</span>
@@ -121,10 +122,10 @@
     <span class="h-group">
       <span><span class="key-hint">单击文件夹</span> 进入</span>
       <span><span class="key-hint">点击路径导航</span> 跳转对应层级目录</span>
-      <span><span class="key-hint">双击条目</span> 打开收藏</span>
+      <span><span class="key-hint">双击卡片空白</span> 打开收藏</span>
     </span>
     <span class="h-group">
-      <span><span class="key-hint">拖拽条目/文件夹</span> 移入/排序</span>
+      <span><span class="key-hint">拖拽卡片/文件夹</span> 移入/排序</span>
     </span>
     <span class="h-group">
       <span><span class="key-hint">右键空白处/文件夹</span> 编辑/删除/添加</span>
@@ -133,7 +134,16 @@
       <span><span class="key-hint">多选</span> 批量移动/删除</span>
       <span><span class="key-hint">shift+勾选</span> 连续选中/取消连续选中</span>
     </span>
-    <span class="footer-note">改动实时存入本机浏览器</span>
+    <span class="h-group">
+      <span><span class="key-hint">单击收藏</span>选中 Ctrl+C/V复制/粘贴收藏</span>
+      <span><span class="key-hint">右键名称/链接</span>全选，并右键</span>
+    </span>
+    <span class="h-group">
+      <span><span class="key-hint">点击标签</span>筛选/取消筛选</span>
+      <span>(标签云)标签 <span class="key-hint">双击标签</span>重命名 <span class="key-hint">右键标签</span>忽略</span>
+    </span>
+    </div>
+    <button class="footer-more-btn" id="footerMoreBtn" title="查看更多操作提示"><span class="footer-arrow" id="footerArrow">▾</span> <span id="footerMoreText">点击查看更多操作提示</span></button>
     <button class="footer-hide-btn" id="footerHideBtn" title="隐藏底部操作提示">×</button>
   </footer>
 

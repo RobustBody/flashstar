@@ -389,10 +389,9 @@ body {
 
 /* ---------- 底部 ---------- */
 .app-footer {
-  min-height: 0; flex: 0 0 auto;            /* 高度随内容自适应，不再有最小高度撑高 */
-  display: flex; align-items: center; justify-content: center;
-  flex-wrap: wrap; align-content: center;   /* 放不下时整组换行，多行垂直居中 */
-  gap: 3px 14px;                            /* 行间距压到 3px，列间距 14px 不变 */
+  min-height: 0; flex: 0 0 auto;            /* 固定单行高度 */
+  display: flex; align-items: center; justify-content: flex-start;
+  flex-wrap: nowrap; overflow: hidden;
   padding: 3px 40px 3px 16px;               /* 右侧留位给隐藏按钮 */
   background: var(--panel);
   border-top: 1px solid var(--border);
@@ -401,6 +400,37 @@ body {
 }
 /* 隐藏属性：整行提示直接隐藏（覆盖 display:flex） */
 .app-footer[hidden] { display: none; }
+/* 提示卡片：默认只显示一行，超出裁切 */
+.footer-scroll {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; align-items: center; flex-wrap: nowrap;
+  gap: 3px 14px;
+  overflow: hidden;
+}
+/* 点击「▾ 点击查看更多操作提示」后原地展开，不限制行数，自然排成多行 */
+.app-footer.expanded { padding-top: 6px; padding-bottom: 6px; }
+.app-footer.expanded .footer-scroll {
+  flex-wrap: wrap; align-content: center; justify-content: center;
+  overflow: visible;
+}
+/* 可点击的渐隐遮罩：盖在收起态右侧裁切处，提示点击可展开多行 */
+.footer-more-btn {
+  position: absolute; right: 36px; top: 0; bottom: 0; width: 260px;
+  border: 0; padding: 0 6px 0 0;
+  background: linear-gradient(to right, transparent, var(--panel) 42%);
+  font-size: 11px; color: var(--muted);
+  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: flex-end;
+  gap: 4px; white-space: nowrap;
+  transition: color 0.15s;
+}
+.footer-more-btn:hover, .footer-more-btn.open { color: var(--primary); }
+/* 展开后卡片占满宽度，遮罩撤掉，按钮回归普通位置供收起 */
+.app-footer.expanded .footer-more-btn {
+  position: static; width: auto; margin-left: 14px;
+  background: transparent; padding: 2px 6px; border-radius: 5px;
+}
+.footer-arrow { font-size: 12px; line-height: 1; }
 /* 隐藏按钮：提示最右侧的「×」 */
 .footer-hide-btn {
   position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
@@ -420,8 +450,6 @@ body {
   border: 1px solid var(--border);
   border-radius: 8px;
 }
-/* 最后一行独立的存储说明 */
-.footer-note { white-space: nowrap; flex: 0 0 auto; color: var(--muted); font-size: 11px; }
 /* 键帽：浅灰底 + 描边 + 微阴影，像键盘按键 */
 .key-hint {
   display: inline-block;
