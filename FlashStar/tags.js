@@ -92,7 +92,23 @@
   }
 
   /* ---------- 统一筛选入口：chip 与标签云共用 ---------- */
+  // 当前搜索框是否只包含这一个标签筛选（不含其他关键词）
+  function isOnlyTagFilter(tag) {
+    var q = String(searchKeyword || '').trim();
+    var m = q.match(/^#([^\s#]+)$/);
+    return !!m && tagKey(m[1]) === tagKey(tag);
+  }
+  function clearSearch() {
+    var input = document.querySelector('#searchInput');
+    if (input) input.value = '';
+    var clear = document.querySelector('#searchClear');
+    if (clear) clear.hidden = true;
+    searchKeyword = '';
+    renderBookmarks();
+  }
   function searchByTag(tag) {
+    // 再次点击已筛选的标签即取消筛选，无需去搜索框点 ×
+    if (isOnlyTagFilter(tag)) { clearSearch(); return; }
     var input = document.querySelector('#searchInput');
     if (input) { input.value = '#' + tag; commitSearch(); }
     else { searchKeyword = '#' + tag; renderBookmarks(); }
@@ -112,7 +128,7 @@
       // 当前搜索命中该标签时才高亮，其余与标签云一致为灰色
       if (searched.some(function (s) { return tagKey(s) === tagKey(tag); })) chip.classList.add('active');
       chip.textContent = '#' + tag;
-      chip.title = '点击搜索 #' + tag;
+      chip.title = isOnlyTagFilter(tag) ? '再次点击取消筛选 #' + tag : '点击筛选 #' + tag;
       chip.addEventListener('click', function (e) {
         e.stopPropagation();
         searchByTag(tag);
@@ -619,7 +635,7 @@
       chip.type = 'button';
       chip.className = 'tags-cloud-item';
       if (searched.some(function (s) { return tagKey(s) === entry.key; })) chip.classList.add('active');
-      chip.title = '单击筛选 #' + entry.name + '，双击重命名';
+      chip.title = isOnlyTagFilter(entry.name) ? '再次点击取消筛选 #' + entry.name + '，双击重命名' : '单击筛选 #' + entry.name + '，双击重命名';
       var label = document.createElement('span');
       label.textContent = '#' + entry.name;
       chip.appendChild(label);
