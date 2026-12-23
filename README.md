@@ -53,7 +53,7 @@ Chrome / 其他 Chromium 用户：
 
 ## 支持项目
 
-如果 FlashStar 对你有帮助，欢迎在 [爱发电](https://afdian.com) 支持后续开发与维护。
+如果 FlashStar 对你有帮助，欢迎在 [爱发电](https://afdian.com/a/RobustBody) 支持后续开发与维护。
 
 ## 许可证
 
