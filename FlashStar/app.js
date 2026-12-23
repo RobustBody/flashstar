@@ -1997,9 +1997,29 @@ function caretOffsetAt(el, clientX, clientY) {
   return range.toString().length;
 }
 
+/** 计算输入框内指定字符偏移处的横向像素位置（用于把视口滚到光标处） */
+function caretPixelX(input, caret) {
+  const st = getComputedStyle(input);
+  const probe = document.createElement("span");
+  probe.style.cssText = "position:fixed;left:-9999px;top:-9999px;white-space:pre;visibility:hidden;";
+  probe.style.fontFamily = st.fontFamily;
+  probe.style.fontSize = st.fontSize;
+  probe.style.fontWeight = st.fontWeight;
+  probe.style.fontStyle = st.fontStyle;
+  probe.style.letterSpacing = st.letterSpacing;
+  probe.textContent = input.value.slice(0, caret);
+  document.body.appendChild(probe);
+  const w = probe.getBoundingClientRect().width;
+  probe.remove();
+  return w + parseFloat(st.paddingLeft || 0) + parseFloat(st.borderLeftWidth || 0);
+}
+
 function startInlineEdit(el, field, bm, clickEvent) {
-  // 隐藏原元素前先算出点击位置对应的字符偏移
+  // 隐藏原元素前先算出点击位置对应的字符偏移，并记下原文字的字体与高度
   const caret = clickEvent ? caretOffsetAt(el, clickEvent.clientX, clickEvent.clientY) : null;
+  const srcStyle = getComputedStyle(el);
+  const srcHeight = el.getBoundingClientRect().height;
+  const item = el.closest(".bookmark-item");
   // 全局只保留一个编辑框：先把其他正在编辑的提交掉
   document.querySelectorAll(".inline-input").forEach(inp => { inp.blur(); });
 
@@ -2008,6 +2028,16 @@ function startInlineEdit(el, field, bm, clickEvent) {
   input.type = "text";
   input.value = field === "url" ? bm.url : bm.name;
   input.spellcheck = false;
+  // 同步原文字的字号/字重/行高，避免 .bm-name/.bm-url 的 clamp 字号在编辑时突变
+  input.style.fontFamily = srcStyle.fontFamily;
+  input.style.fontSize = srcStyle.fontSize;
+  input.style.fontWeight = srcStyle.fontWeight;
+  input.style.fontStyle = srcStyle.fontStyle;
+  input.style.letterSpacing = srcStyle.letterSpacing;
+  if (item && srcHeight > 0) {
+    input.style.height = srcHeight + "px";
+    input.style.lineHeight = srcHeight + "px";
+  }
 
   // 编辑框宽度随文字长短自动变化
   function autoSizeInput() {
@@ -2017,7 +2047,6 @@ function startInlineEdit(el, field, bm, clickEvent) {
   input.addEventListener("input", autoSizeInput);
 
   const original = input.value;
-  const item = el.closest(".bookmark-item");
   let finished = false; // 防止 blur 与 Enter 重复触发
 
   // 编辑期间临时关闭祖先的可拖拽性：draggable 祖先会抢走 input 内的鼠标拖选，
@@ -2085,8 +2114,19 @@ function startInlineEdit(el, field, bm, clickEvent) {
   input.focus();
   if (caret !== null && caret >= 0 && caret <= input.value.length) {
     input.setSelectionRange(caret, caret);
+    // Chromium 在 focus 时可能把长文本滚到末尾，需显式将视口滚回光标处：
+    // 只做最小滚动保证光标可见，点击可见区内的文字时保持 scrollLeft=0，
+    // 避免文本突然向左窜动、光标跳离点击位置。
+    if (input.scrollWidth > input.clientWidth) {
+      const caretPx = caretPixelX(input, caret);
+      const pad = 8;
+      input.scrollLeft = caretPx > input.clientWidth - pad
+        ? caretPx - input.clientWidth + pad
+        : 0;
+    }
   } else {
     input.select(); // 无法定位点击处时退回全选
+    input.scrollLeft = 0;
   }
 
   input.addEventListener("keydown", (e) => {

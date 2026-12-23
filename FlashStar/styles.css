@@ -329,10 +329,16 @@ body {
   user-select: text;
   -webkit-user-select: text;
 }
-/* 收藏卡片里的编辑框：宽度随输入文字长短自动伸缩（由 JS 同步 size 属性） */
+/* 收藏卡片里的编辑框：宽度随输入文字长短自动伸缩（由 JS 同步 size 属性）；
+   用 box-shadow 代替 border、高度由 JS 同步原文字，避免进入编辑时卡片变高或文字下移 */
 .bookmark-item .inline-input {
   width: auto; max-width: 100%;
   min-width: 60px;
+  box-sizing: border-box;
+  padding: 0 4px;
+  border: 0;
+  box-shadow: 0 0 0 1px var(--primary);
+  margin: 0;
 }
 .bm-actions { display: flex; gap: 4px; opacity: 0; transition: opacity 0.15s; }
 .bookmark-item:hover .bm-actions { opacity: 1; }
