@@ -1793,11 +1793,11 @@ function buildBookmarkItem(bm, path = "") {
 
   nameEl.addEventListener("click", (e) => {
     e.stopPropagation();
-    startInlineEdit(nameEl, "name", bm);
+    startInlineEdit(nameEl, "name", bm, e);
   });
   urlEl.addEventListener("click", (e) => {
     e.stopPropagation();
-    startInlineEdit(urlEl, "url", bm);
+    startInlineEdit(urlEl, "url", bm, e);
   });
 
   // 左侧图标（占两行高）+ 右侧名称/URL 列（左对齐）
@@ -1979,7 +1979,27 @@ function visualCharLength(s) {
   return Array.from(s).reduce((n, ch) => n + (/[^\x00-\xff]/.test(ch) ? 2 : 1), 0);
 }
 
-function startInlineEdit(el, field, bm) {
+/** 由点击坐标求其在纯文本元素内的字符偏移，用于进入行内编辑时把光标落到点击处 */
+function caretOffsetAt(el, clientX, clientY) {
+  if (typeof clientX !== "number" || typeof clientY !== "number") return null;
+  let node = null, offset = 0;
+  if (document.caretRangeFromPoint) {
+    const r = document.caretRangeFromPoint(clientX, clientY);
+    if (r) { node = r.startContainer; offset = r.startOffset; }
+  } else if (document.caretPositionFromPoint) {
+    const p = document.caretPositionFromPoint(clientX, clientY);
+    if (p) { node = p.offsetNode; offset = p.offset; }
+  }
+  if (!node || !el.contains(node)) return null;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  try { range.setEnd(node, offset); } catch (err) { return null; }
+  return range.toString().length;
+}
+
+function startInlineEdit(el, field, bm, clickEvent) {
+  // 隐藏原元素前先算出点击位置对应的字符偏移
+  const caret = clickEvent ? caretOffsetAt(el, clickEvent.clientX, clickEvent.clientY) : null;
   // 全局只保留一个编辑框：先把其他正在编辑的提交掉
   document.querySelectorAll(".inline-input").forEach(inp => { inp.blur(); });
 
@@ -2063,7 +2083,11 @@ function startInlineEdit(el, field, bm) {
   input.addEventListener("mousedown", (e) => e.stopPropagation());
   input.addEventListener("dragstart", (e) => { e.preventDefault(); e.stopPropagation(); });
   input.focus();
-  input.select();
+  if (caret !== null && caret >= 0 && caret <= input.value.length) {
+    input.setSelectionRange(caret, caret);
+  } else {
+    input.select(); // 无法定位点击处时退回全选
+  }
 
   input.addEventListener("keydown", (e) => {
     // 输入法组词/选词状态下的 Enter 是"确认候选词"，不能当作保存
