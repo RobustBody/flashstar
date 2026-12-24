@@ -195,8 +195,9 @@ if (searchClearEl) searchClearEl.innerHTML = iconHtml("searchClear");
 function bmCall(method, ...args) {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const done = value => { if (!settled) { settled = true; resolve(value); } };
-    const fail = err => { if (!settled) { settled = true; reject(err); } };
+    let timer = null;
+    const done = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
+    const fail = err => { if (!settled) { settled = true; clearTimeout(timer); reject(err); } };
     let ret;
     try {
       ret = BM[method](...args, (result) => {
@@ -206,7 +207,7 @@ function bmCall(method, ...args) {
       });
     } catch (e) { fail(e); return; }
     if (ret && typeof ret.then === "function") ret.then(done, fail);
-    setTimeout(() => fail(new Error("timeout")), 4000);
+    timer = setTimeout(() => fail(new Error("timeout")), 4000);
   });
 }
 
@@ -260,7 +261,7 @@ let syncQueue = Promise.resolve();  // 串行化同步，避免连续操作竞�
 let bookmarkWriteSupported = true;  // 运行时探测：部分浏览器不提供可用的书签写入接口
 const LOCAL_EDIT_KEY = "bookmark-manager:local-edit:v1"; // 不支持写回时，把整理结果暂存在页面本地
 const CACHE_KEY = "bookmark-manager:cache:v1";           // 上次读取结果，用于新标签页秒开
-const PROBE_KEY = "bookmark-manager:write-probe:v1";     // 写入能力探测结果缓存（按 UA 记忆）
+const PROBE_KEY = "bookmark-manager:write-probe:v1";     // 写入能力探测结果缓存（仅当前标签页会话有效）
 const CURRENT_FOLDER_KEY = "bookmark-manager:current-folder:v2"; // 记住用户上次打开的目录
 let lastSyncError = "";                                  // 最近一次同步失败的原始信息，供诊断面板显示
 
@@ -299,16 +300,16 @@ function readCache() {
 }
 function readProbeCache() {
   try {
-    const raw = localStorage.getItem(PROBE_KEY);
+    const raw = sessionStorage.getItem(PROBE_KEY);
     if (!raw) return null;
     const rec = JSON.parse(raw);
     if (!rec || typeof rec.ok !== "boolean") return null;
-    return rec; // 仅当浏览器 UA 未变时才可信，调用方负责比对
+    return rec; // 会话级缓存：关闭标签页后失效，下次打开重新探测
   } catch (e) { return null; }
 }
 function writeProbeCache(ok) {
   try {
-    localStorage.setItem(PROBE_KEY, JSON.stringify({ ok, ua: navigator.userAgent, at: Date.now() }));
+    sessionStorage.setItem(PROBE_KEY, JSON.stringify({ ok, at: Date.now() }));
   } catch (e) { /* 忽略 */ }
 }
 function chromeIdOf(internalId) {
@@ -492,7 +493,7 @@ async function reloadFromBrowser() {
   renderBookmarks();
   // 已知不可写（缓存命中）时直接显示只读状态，避免先闪“已读取浏览器收藏夹”再改成“仅本地保存”
   const probe = readProbeCache();
-  if (probe && probe.ua === navigator.userAgent && probe.ok === false) {
+  if (probe && probe.ok === false) {
     applyReadOnlyUI();
   } else {
     setSaveState("已读取浏览器收藏夹 · " + fmtTime(new Date()), "ok");
@@ -552,7 +553,31 @@ async function syncToBrowser() {
   const seq = ++syncSeq;
   syncing = true;
   selfSyncUntil = Date.now() + 1500; // 忽略自己写回触发的 onCreated/onChanged 等事件
-  const snap = browserSnapshot || { folders: [], bookmarks: [] };
+  // 基线工作副本：同步中途失败时，把已成功落地的节点并入它，避免下次重复创建/删除
+  const snap = JSON.parse(JSON.stringify(browserSnapshot || { folders: [], bookmarks: [], rootOrder: [] }));
+  const snapFindFolder = (list, id) => {
+    for (const f of list || []) {
+      if (f.id === id) return f;
+      const hit = snapFindFolder(f.children, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const snapOrderArr = parentId => {
+    if (!parentId) {
+      if (!Array.isArray(snap.rootOrder)) snap.rootOrder = [];
+      return snap.rootOrder;
+    }
+    const f = snapFindFolder(snap.folders, parentId);
+    return f ? (Array.isArray(f.childOrder) ? f.childOrder : (f.childOrder = [])) : null;
+  };
+  const snapRemoveFolder = (list, id) => {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === id) { list.splice(i, 1); return true; }
+      if (snapRemoveFolder(list[i].children || [], id)) return true;
+    }
+    return false;
+  };
   try { ensureMobileRootKeeper(snap); } catch (e) { console.warn("[mobile keeper] 保底失败", e); }
 
   const oldById = new Map(), oldParentOf = new Map();
@@ -605,6 +630,16 @@ async function syncToBrowser() {
       internalToChrome.set(id, node.id);
       chromeToInternal.set(node.id, id);
       created.add(id);
+      // 已成功创建，立即并入基线副本：失败后下次同步不再重复创建
+      const pFolder = p ? snapFindFolder(snap.folders, p) : null;
+      if (cur.kind === "bm") snap.bookmarks.push(Object.assign({}, cur.item));
+      else {
+        const fCopy = Object.assign({}, cur.item, { children: [], childOrder: [] });
+        if (pFolder) pFolder.children.push(fCopy);
+        else snap.folders.push(fCopy);
+      }
+      const snapOrder = snapOrderArr(p);
+      if (snapOrder && snapOrder.indexOf(id) < 0) snapOrder.push(id);
       if (cur.kind === "bm" && cur.item.icon) iconMap[cur.item.url] = cur.item.icon;
     };
     for (const id of newById.keys()) {
@@ -641,6 +676,17 @@ async function syncToBrowser() {
       } catch (err) { /* 已被级联删除或节点失效 */ }
       internalToChrome.delete(id);
       chromeToInternal.delete(cid);
+      // 已处理删除，立即从基线副本移除：失败后下次同步不再重复删除
+      if (old.kind === "folder") snapRemoveFolder(snap.folders, id);
+      else {
+        const bi = snap.bookmarks.findIndex(x => x.id === id);
+        if (bi >= 0) snap.bookmarks.splice(bi, 1);
+      }
+      const so = snapOrderArr(oldParentOf.get(id));
+      if (so) {
+        const si = so.indexOf(id);
+        if (si >= 0) so.splice(si, 1);
+      }
     }
 
     if (seq === syncSeq) {
@@ -659,6 +705,7 @@ async function syncToBrowser() {
       enterLocalEditMode("Bookmark id is invalid");
       browserSnapshot = snapshotNow();
     } else {
+      browserSnapshot = snap; // 保留已成功落地的部分，未成功项下次仍会重试
       setSaveState("同步到浏览器收藏夹失败：" + msg, "error");
     }
   } finally {
@@ -3997,11 +4044,11 @@ async function init() {
   loadIconMap();
   // 尽早恢复列数（唯一入口，在任何渲染前生效，避免刷新后先按默认值渲染再跳变）
   restoreGridCols();
-  // 首帧预判：若已缓存「不可写」结论（UA 一致），同步套用只读 UI。
-  // 不支持写入的浏览器探测结论稳定，刷新首帧即显示提示条与「仅本地保存」。
+  // 首帧预判：若当前会话已缓存「不可写」结论，同步套用只读 UI。
+  // 探测结论按标签页会话保存，刷新首帧即显示提示条与「仅本地保存」。
   if (BM) {
     const _probe = readProbeCache();
-    if (_probe && _probe.ua === navigator.userAgent && _probe.ok === false) {
+    if (_probe && _probe.ok === false) {
       bookmarkWriteSupported = false;
       applyReadOnlyUI();
     }
@@ -4040,11 +4087,10 @@ async function init() {
       setSaveState("读取浏览器收藏夹失败：" + (err && err.message ? err.message : "未知错误"), "error");
     }
 
-    // ③ 探测写入能力：部分浏览器读正常但写接口不可用，结论按 UA 缓存，避免每次新建标签页都试
+    // ③ 探测写入能力：部分浏览器读正常但写接口不可用，结论仅在当前标签页会话内缓存，
+    //    关闭标签页后重新探测，可感知同一主版本内浏览器修复写入能力的情况
     const cachedProbe = readProbeCache();
-    const writable = (cachedProbe && cachedProbe.ua === navigator.userAgent)
-      ? cachedProbe.ok
-      : await probeBookmarkWrite();
+    const writable = cachedProbe ? cachedProbe.ok : await probeBookmarkWrite();
     if (!writable) {
       const local = readLocalEdit();
       if (local) {
