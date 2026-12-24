@@ -381,9 +381,18 @@ body {
   outline-offset: -2px;
   background: #dbe4ff;
 }
-/* 右侧卡片混排排序：上/下边缘插入指示线 */
-.bookmark-item.drop-before { box-shadow: inset 0 3px 0 var(--primary); }
-.bookmark-item.drop-after { box-shadow: inset 0 -3px 0 var(--primary); }
+/* 右侧卡片混排排序：左/右插入指示线（树拖入等无挤压空位时的兜底） */
+.bookmark-item.drop-before { box-shadow: inset 3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
+.bookmark-item.drop-after { box-shadow: inset -3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
+/* 左右拖拽挤压让位：被拖卡片化为虚线空位，其余卡片平滑移动 */
+.bookmark-item.drag-gap {
+  opacity: .7;
+  border: 1.5px dashed var(--primary);
+  background: var(--primary-light);
+  box-shadow: none;
+  cursor: grabbing;
+}
+.bookmark-item.drag-gap > * { visibility: hidden; }
 .bookmark-list.drop-target { outline: 2px dashed var(--primary); outline-offset: -4px; }
 #treeRoot.drop-target { outline: 2px dashed var(--primary); outline-offset: -4px; border-radius: 6px; }
 
