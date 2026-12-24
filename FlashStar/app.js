@@ -195,9 +195,10 @@ if (searchClearEl) searchClearEl.innerHTML = iconHtml("searchClear");
 function bmCall(method, ...args) {
   return new Promise((resolve, reject) => {
     let settled = false;
-    let timer = null;
     const done = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
     const fail = err => { if (!settled) { settled = true; clearTimeout(timer); reject(err); } };
+    // 定时器先于接口调用建立：即使回调同步触发，也能立即清除，不会空转 4 秒
+    const timer = setTimeout(() => fail(new Error("timeout")), 4000);
     let ret;
     try {
       ret = BM[method](...args, (result) => {
@@ -207,7 +208,6 @@ function bmCall(method, ...args) {
       });
     } catch (e) { fail(e); return; }
     if (ret && typeof ret.then === "function") ret.then(done, fail);
-    timer = setTimeout(() => fail(new Error("timeout")), 4000);
   });
 }
 
@@ -272,6 +272,13 @@ let iconMap = {};                   // url -> 导入时保留的 ICON（Chrome �
 function loadIconMap() {
   try { iconMap = JSON.parse(localStorage.getItem(ICON_STORAGE_KEY) || "{}") || {}; }
   catch (e) { iconMap = {}; }
+  // 清理历史版本遗留的外链 ICON，避免旧数据继续触发外部请求
+  let cleaned = false;
+  for (const url of Object.keys(iconMap)) {
+    const safe = safeIcon(iconMap[url]);
+    if (safe !== iconMap[url]) { delete iconMap[url]; cleaned = true; }
+  }
+  if (cleaned) persistIconMap();
 }
 function persistIconMap() {
   try { localStorage.setItem(ICON_STORAGE_KEY, JSON.stringify(iconMap)); } catch (e) { /* 忽略 */ }
@@ -1008,6 +1015,16 @@ async function retryBrowserSync() {
 
   bookmarkWriteSupported = true;
   hideCompatBanner();
+  // 写入能力在同一标签页会话内热恢复时，init 的只读分支可能把「本地副本」设成了同步基线；
+  // 先按浏览器真实书签树重置基线，确保下面的同步能把副本完整写回，而不是判成无差异后清空副本。
+  try {
+    const real = await readBrowserBookmarks();
+    browserSnapshot = {
+      folders: real.folders,
+      bookmarks: real.bookmarks,
+      rootOrder: Array.isArray(real.rootOrder) ? real.rootOrder.slice() : []
+    };
+  } catch (e) { /* 读取失败则保留原基线，交由 syncToBrowser 报错 */ }
   await syncToBrowser();
   clearLocalEdit(); // 写回成功后才清理本地副本，失败时保留以便重试
 
@@ -1332,11 +1349,12 @@ function normalizeFolders(list, ids) {
   return out;
 }
 
-/** 合法的图标值：data:image/... 或 http(s) 图片地址；否则视为无图标 */
+/** 合法的图标值：只接受 data:image/...;base64,... 内联图片。
+ *  导入 HTML 里的 http(s):// ICON 外链一律丢弃，避免扩展依据收藏夹内容发出外部网络请求。 */
 function safeIcon(value) {
   if (typeof value !== "string") return "";
   const v = value.trim();
-  return /^data:image\//i.test(v) || /^https?:\/\//i.test(v) ? v : "";
+  return /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i.test(v) ? v : "";
 }
 
 /** 规整收藏条目：丢掉缺字段的脏数据，补齐唯一 id，保留导入时的 ICON 图标 */
@@ -1819,8 +1837,8 @@ function makeBookmarkIcon(bm) {
   };
 
   const sources = [];
-  const imported = bm.icon || iconMap[bm.url];
-  if (imported) sources.push(imported);       // 导入时保留的 base64 / 原 ICON
+  const imported = safeIcon(bm.icon || iconMap[bm.url]);
+  if (imported) sources.push(imported);       // 导入时保留的 base64 内联图标
   sources.push(...localFaviconSources(bm.url)); // 浏览器本地缓存，无需外网
   return trySources(sources);
 }
@@ -2864,6 +2882,7 @@ function importBookmarks(htmlText, mobileFallbackType) {
     const bucket = existingByFolder.get(folderId);
     if (bucket && bucket.has(url)) { stats.skipped++; return; }
     const id = genId(ids, "bm");
+    icon = safeIcon(icon); // 只保留内联 base64 图标，外链 ICON 一律丢弃
     data.bookmarks.push({ id, name, url, folderId, icon });
     if (icon) iconMap[url] = icon;
     appendOrder(folderId, id);
@@ -2902,7 +2921,6 @@ function importBookmarks(htmlText, mobileFallbackType) {
       } else if (a) {
         const url = a.getAttribute("href") || "";
         const name = (a.textContent || url).trim();
-        // 书签 HTML 中的 ICON 可能是 base64 图标或图标 URL
         const icon = a.getAttribute("ICON") || a.getAttribute("ICON_URI") || a.getAttribute("ICON_URL") || "";
         addBookmark(folderId, name, url, icon);
       } else if (childDl) {
@@ -3060,7 +3078,7 @@ function buildExportHtml(iconOverride) {
     .replace(/'/g, "&#39;").replace(/`/g, "&#96;");
   const ts = Math.floor(Date.now() / 1000);
   const iconAttr = (b) => {
-    const ic = (iconOverride && iconOverride[b.url]) || b.icon || "";
+    const ic = safeIcon((iconOverride && iconOverride[b.url]) || b.icon || "");
     return ic ? ` ICON="${esc(ic)}"` : "";
   };
 
