@@ -33,6 +33,7 @@
   --hover: #f0f3f8;
   --danger: #e5484d;
   --shadow: 0 2px 8px rgba(30, 40, 60, 0.06);
+  --settings-slider-width: 500px;
 }
 html, body { height: 100%; }
 body {
@@ -384,15 +385,52 @@ body {
 /* 右侧卡片混排排序：左/右插入指示线（树拖入等无挤压空位时的兜底） */
 .bookmark-item.drop-before { box-shadow: inset 3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
 .bookmark-item.drop-after { box-shadow: inset -3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
-/* 左右拖拽挤压让位：被拖卡片化为虚线空位，其余卡片平滑移动 */
-.bookmark-item.drag-gap {
-  opacity: .7;
-  border: 1.5px dashed var(--primary);
-  background: var(--primary-light);
+/* 四向彩色边缘线：上/下横线、左/右竖线；挤压生效时同样显示，明确落点 */
+.bookmark-item.edge-top { box-shadow: inset 0 3px 0 var(--primary), 0 0 0 1px var(--primary); }
+.bookmark-item.edge-bottom { box-shadow: inset 0 -3px 0 var(--primary), 0 0 0 1px var(--primary); }
+.bookmark-item.edge-left { box-shadow: inset 3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
+.bookmark-item.edge-right { box-shadow: inset -3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
+/* 拖拽原位影子：由设置里的「拖拽原位影子」三档切换，默认空白轮廓（推荐） */
+.bookmark-item.drag-gap,
+.bookmark-item.drag-source-hidden {
+  border-color: transparent;
+  background: transparent;
   box-shadow: none;
   cursor: grabbing;
 }
-.bookmark-item.drag-gap > * { visibility: hidden; }
+body[data-drag-shadow="content"] .bookmark-item.drag-gap,
+body[data-drag-shadow="content"] .bookmark-item.drag-source-hidden {
+  opacity: 1;
+  border: 1.5px dashed var(--primary);
+  background: var(--primary-light);
+}
+body[data-drag-shadow="content"] .bookmark-item.drag-gap > * { opacity: .7; visibility: visible; }
+body[data-drag-shadow="outline"] .bookmark-item.drag-gap,
+body[data-drag-shadow="outline"] .bookmark-item.drag-source-hidden {
+  opacity: 1;
+  border: 1.5px dashed var(--primary);
+  background: var(--primary-light);
+}
+body[data-drag-shadow="outline"] .bookmark-item.drag-gap > * { visibility: hidden; }
+body[data-drag-shadow="none"] .bookmark-item.drag-gap,
+body[data-drag-shadow="none"] .bookmark-item.drag-source-hidden {
+  opacity: 0;
+  border-color: transparent;
+  background: transparent;
+}
+/* 拖拽跟手卡片：清晰实体跟随指针，替代浏览器默认半透明幽灵图 */
+.drag-ghost-follow {
+  position: fixed !important;
+  z-index: 9999 !important;
+  pointer-events: none !important;
+  opacity: .96 !important;
+  box-shadow: 0 12px 30px rgba(45, 70, 130, .22) !important;
+  transform: rotate(-1.5deg) scale(1.02);
+  transform-origin: center center;
+  cursor: grabbing !important;
+  transition: none !important;
+  margin: 0 !important;
+}
 .bookmark-list.drop-target { outline: 2px dashed var(--primary); outline-offset: -4px; }
 #treeRoot.drop-target { outline: 2px dashed var(--primary); outline-offset: -4px; border-radius: 6px; }
 
@@ -520,12 +558,17 @@ body {
 .modal-btn.primary:hover { opacity: 0.88; color: #fff; }
 
 /* ---------- 设置弹窗：复选框项 ---------- */
+/* 弹窗宽度随拉杆宽度扩充：拉杆 500 + 滑块区留白 16 + 设置项内边距与边框 26 + 内容区补白与细滚动条 16 + 弹窗内边距与边框 42 = 600 */
+#settingsModal .confirm-modal { width: calc(var(--settings-slider-width) + 100px); }
 /* 内容较多时仅滚动内容区，标题与关闭按钮保持可见（与备份弹窗限高风格一致） */
 #settingsModal .modal-body {
   max-height: calc(82vh - 110px);
   overflow-y: auto;
   padding-right: 6px;
+  scrollbar-width: thin;
 }
+#settingsModal .modal-body::-webkit-scrollbar { width: 6px; }
+#settingsModal .modal-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .setting-item {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 12px;
@@ -555,6 +598,55 @@ body {
   font-size: 12px; color: var(--muted);
   line-height: 1.5;
 }
+.setting-item.setting-select-item { cursor: default; }
+.setting-drag-group {
+  flex-direction: column; align-items: stretch; gap: 12px;
+}
+.setting-drag-group .setting-row {
+  display: flex; align-items: center; gap: 8px;
+}
+.setting-select {
+  flex-shrink: 0;
+  max-width: 148px;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.setting-select:focus { outline: none; border-color: var(--primary); }
+.setting-speed-control { flex: 1; min-width: 0; }
+.setting-speed-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.setting-speed-value {
+  flex-shrink: 0; font-size: 12px; font-weight: 600; color: var(--primary);
+  background: var(--primary-light); border-radius: 6px; padding: 3px 9px; white-space: nowrap;
+}
+.setting-slider-area { padding: 4px 8px 0; }
+.setting-speed-range, .setting-speed-ticks { width: var(--settings-slider-width); max-width: 100%; }
+.setting-speed-range { -webkit-appearance: none; appearance: none; height: 22px; background: transparent; cursor: pointer; margin: 0; display: block; }
+.setting-speed-range:focus { outline: none; }
+.setting-speed-range::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--border); }
+.setting-speed-range::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 16px; height: 16px; margin-top: -5px;
+  border-radius: 50%; background: var(--primary); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(30, 40, 60, 0.22);
+}
+.setting-speed-range:focus::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--primary-light); }
+.setting-speed-range::-moz-range-track { height: 6px; border-radius: 3px; background: var(--border); }
+.setting-speed-range::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--primary); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(30, 40, 60, 0.22); }
+.setting-speed-ticks { position: relative; height: 26px; margin-top: 2px; }
+.setting-speed-tick {
+  position: absolute; top: 0; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 3px; user-select: none;
+}
+.setting-speed-tick::before { content: ""; width: 1px; height: 5px; background: var(--border); }
+.setting-speed-tick.major::before { height: 8px; background: #b9c2d1; }
+.setting-speed-tick.on::before { background: var(--primary); height: 9px; }
+.setting-speed-tick.major { cursor: pointer; }
+.setting-speed-tick span { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.setting-speed-tick.on span { color: var(--primary); font-weight: 600; }
+.setting-speed-tick.rec span::after { content: " ★"; font-size: 10px; }
 
 /* ---------- 顶部工具栏操作按钮（导入/导出/添加收藏） ---------- */
 .app-header .header-actions {

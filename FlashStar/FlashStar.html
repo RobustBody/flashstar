@@ -11,7 +11,8 @@
 <title>FlashStar·闪电星 - 浏览器收藏夹整理工具</title>
   <link rel="icon" type="image/png" href="icon128.png">
   <link rel="stylesheet" href="styles.css">
-  <link rel="stylesheet" href="tags.css">
+  <!-- demo 专用版本号：避免本地服务缓存旧的标签样式；同步发布库时去掉 ?v= -->
+  <link rel="stylesheet" href="tags.css?v=4130c5">
 </head>
 <body>
 <div class="app">
@@ -232,7 +233,7 @@
 
   <!-- ================= 设置弹窗 ================= -->
   <div class="modal-overlay" id="settingsModal">
-    <div class="confirm-modal" style="width:460px;">
+    <div class="confirm-modal">
       <div class="modal-title">设置</div>
       <div class="modal-body">
         <label class="setting-item">
@@ -250,6 +251,31 @@
             <span class="setting-sub">勾选后底部操作提示始终显示；取消勾选则不显示。也可直接点提示最右侧「×」隐藏。</span>
           </span>
         </label>
+        <div style="border-top:1px solid var(--border);margin:4px 0 16px;"></div>
+        <div class="setting-item setting-select-item setting-drag-group">
+          <div class="setting-row">
+            <span class="setting-text-wrap">
+              <span class="setting-text">拖拽原位影子</span>
+              <span class="setting-sub">拖动卡片时原位空位的显示样式；「空白轮廓」能看清落点，推荐。</span>
+            </span>
+            <select class="setting-select" id="settingDragShadow">
+              <option value="content">显示内容</option>
+              <option value="outline" selected>空白轮廓（推荐）</option>
+              <option value="none">完全无影子</option>
+            </select>
+          </div>
+          <div class="setting-speed-control">
+            <div class="setting-speed-head">
+              <span class="setting-text">卡片让位动画速度</span>
+              <span class="setting-speed-value" id="settingDragSpeedValue">0.20s 均衡 · 推荐</span>
+            </div>
+            <div class="setting-sub" style="margin-bottom:8px">拖动滑块可停在任意值（0.00s 为无动画）；点标记点直达、靠近自动吸附；0.20s 兼顾清晰与跟手，推荐。</div>
+            <div class="setting-slider-area">
+              <input type="range" class="setting-speed-range" id="settingDragSpeed" min="0" max="500" step="1" value="200" aria-label="卡片让位动画速度">
+              <div class="setting-speed-ticks" id="settingDragSpeedTicks"></div>
+            </div>
+          </div>
+        </div>
         <div style="border-top:1px solid var(--border);margin:4px 0 16px;"></div>
         <details class="update-check usage-cheatsheet">
           <summary>检查更新<span style="float:right;color:var(--muted);">当前版本：<span id="settingVersion"></span></span></summary>
@@ -334,6 +360,6 @@
 </div>
 
   <script src="app.js"></script>
-  <script src="tags.js"></script>
+  <script src="tags.js?v=4130c5"></script>
 </body>
 </html>

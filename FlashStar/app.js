@@ -2257,6 +2257,46 @@ function dragKey(data) {
   return data.type === "folder" ? itemKey("folder", data.id) : itemKey("bm", data.id);
 }
 
+// 跟手拖拽卡片：浏览器原生半透明幽灵图在部分内核几乎不可见，改用可见的克隆卡片实体
+let dragGhost = null;
+let dragGrabOffset = { x: 0, y: 0 };
+
+/** 创建跟手卡片，并用 1×1 透明图屏蔽浏览器默认幽灵图 */
+function beginDragGhost(sourceEl, e) {
+  const rect = sourceEl.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return;
+  const ghost = sourceEl.cloneNode(true);
+  ghost.classList.remove("dragging", "drag-gap", "drop-before", "drop-after", "drop-target", "selected", "focused");
+  ghost.classList.add("drag-ghost-follow");
+  ghost.style.cssText = `left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;`;
+  document.body.appendChild(ghost);
+  dragGhost = ghost;
+  dragGrabOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  try {
+    const blank = document.createElement("canvas");
+    blank.width = blank.height = 1;
+    blank.style.cssText = "position:fixed;left:-9999px;top:0;pointer-events:none;";
+    document.body.appendChild(blank);
+    if (typeof e.dataTransfer.setDragImage === "function") e.dataTransfer.setDragImage(blank, 0, 0);
+    setTimeout(() => blank.remove(), 0);
+  } catch (err) { /* 不支持时保留原生拖拽图 */ }
+}
+
+function moveDragGhost(clientX, clientY) {
+  if (!dragGhost) return;
+  dragGhost.style.left = (clientX - dragGrabOffset.x) + "px";
+  dragGhost.style.top = (clientY - dragGrabOffset.y) + "px";
+}
+
+function endDragGhost() {
+  if (dragGhost) { dragGhost.remove(); dragGhost = null; }
+}
+
+document.addEventListener("dragover", (e) => moveDragGhost(e.clientX, e.clientY));
+document.addEventListener("drag", (e) => {
+  if (e.clientX || e.clientY) moveDragGhost(e.clientX, e.clientY);
+});
+
 /** 整组拖拽时，给所有勾选项加上拖拽中样式 */
 function markBatchDragging(keys) {
   document.querySelectorAll(".bookmark-item").forEach(el => {
@@ -2297,8 +2337,8 @@ function isValidDropTarget(targetId) {
 }
 
 function clearDropHighlights() {
-  document.querySelectorAll(".drop-target, .drop-before, .drop-after")
-    .forEach(el => el.classList.remove("drop-target", "drop-before", "drop-after"));
+  document.querySelectorAll(".drop-target, .drop-before, .drop-after, .edge-top, .edge-bottom, .edge-left, .edge-right")
+    .forEach(el => el.classList.remove("drop-target", "drop-before", "drop-after", "edge-top", "edge-bottom", "edge-left", "edge-right"));
 }
 
 function clearDragState() {
@@ -2306,9 +2346,11 @@ function clearDragState() {
   dragBatch = null;
   treeDropPlan = null;
   listDropPlan = null;
+  endDragGhost();
   resetSqueeze();
   clearDropHighlights();
-  document.querySelectorAll(".dragging").forEach(el => el.classList.remove("dragging"));
+  document.querySelectorAll(".dragging, .drag-source-hidden")
+    .forEach(el => el.classList.remove("dragging", "drag-source-hidden"));
 }
 
 /** 移动收藏到目标文件夹 */
@@ -2491,9 +2533,28 @@ $("#bookmarkList").addEventListener("dragstart", (e) => {
   const key = dragKey(dragData);
   dragBatch = (multiSelectMode && selectedKeys.size > 1 && selectedKeys.has(key))
     ? Array.from(selectedKeys) : null;
+  beginDragGhost(item, e);
   if (dragBatch) markBatchDragging(dragBatch);
-  item.classList.add("dragging");
-  squeezeState = { dragEl: item, originalNodes: Array.from($("#bookmarkList").querySelectorAll(".bookmark-item")), index: -1 };
+  item.classList.add("dragging", "drag-source-hidden", "drag-gap");
+  // 拖起时快照恒定槽位；整个拖动过程不改 DOM 顺序，只写视觉位移
+  const nodes = Array.from($("#bookmarkList").querySelectorAll(".bookmark-item"));
+  const rects = new Map(nodes.map(el => [el, layoutRect(el)]));
+  const originRect = rects.get(item);
+  squeezeState = {
+    dragEl: item,
+    originalNodes: nodes,
+    originRects: rects,
+    slots: nodes.map(el => rects.get(el)),
+    originIndex: nodes.indexOf(item),
+    originCenterX: originRect.left + originRect.width / 2,
+    originCenterY: originRect.top + originRect.height / 2,
+    lastX: originRect.left + originRect.width / 2,
+    lastY: originRect.top + originRect.height / 2,
+    dirX: 1, dirY: 0,
+    lastTarget: null,
+    switchAt: 0,
+    index: -1
+  };
   e.dataTransfer.effectAllowed = "move";
   // 不写 text/plain：部分内核会把拖拽文本 drop 进搜索框触发以 id 为关键词的误搜索。
   // 扩展内部拖拽只用全局 dragData，故改用自定义 MIME 承载，避免被当普通文本处理。
@@ -2511,6 +2572,7 @@ $("#treeRoot").addEventListener("dragstart", (e) => {
   const key = itemKey("folder", row.dataset.id);
   dragBatch = (multiSelectMode && selectedKeys.size > 1 && selectedKeys.has(key))
     ? Array.from(selectedKeys) : null;
+  beginDragGhost(row, e);
   if (dragBatch) markBatchDragging(dragBatch);
   row.classList.add("dragging");
   nameEl.classList.add("dragging");
@@ -2578,33 +2640,144 @@ $("#treeRoot").addEventListener("drop", (e) => {
   clearDragState();
 });
 
-/* ---------- 右侧网格：左右挤压让位（柔和 0.32s FLIP） ---------- */
-const SQUEEZE_TRANSITION = "transform .32s cubic-bezier(.22,.61,.36,1)";
+/* ---------- 右侧网格：恒定槽位命中 + 视觉挤压让位 + 四向彩色边缘线 ---------- */
+const HIT_PAD = 13; // 命中容差，略大于 12px 卡片间隙：跟手卡片刚碰边即触发
+const SETTING_DRAG_SHADOW_KEY = "bookmarkManager:dragShadow";
+const SETTING_DRAG_SPEED_KEY = "bookmarkManager:dragSpeed";
+const DRAG_SHADOW_DEFAULT = "outline"; // 推荐：空白轮廓
+const DRAG_SPEED_DEFAULT = 200;        // 毫秒，推荐 0.20s
+const DRAG_SPEED_MARKS = [150, 200, 250, 300, 350, 400]; // 标记点（毫秒）
+const DRAG_SPEED_TICK_COUNT = 10;      // 每 50ms 一条刻度，共 11 条
+const DRAG_SPEED_SNAP_MS = 5;          // 拖动靠近标记点时的吸附容差
+const DRAG_SPEED_EASING = "cubic-bezier(.2,.8,.25,1)";
 
-/** 退出挤压预览：还原 DOM 顺序与位移，保留拖拽状态以便继续拖到其他插入点 */
+function readSettingDragShadow() {
+  try {
+    const v = localStorage.getItem(SETTING_DRAG_SHADOW_KEY);
+    return (v === "content" || v === "outline" || v === "none") ? v : DRAG_SHADOW_DEFAULT;
+  } catch (e) { return DRAG_SHADOW_DEFAULT; }
+}
+function writeSettingDragShadow(val) {
+  try { localStorage.setItem(SETTING_DRAG_SHADOW_KEY, val); } catch (e) { /* 忽略 */ }
+}
+// 兼容旧的秒字符串档位（如 "0.20"），统一换算为毫秒整数
+function parseDragSpeed(v) {
+  if (v === null || v === undefined || v === "") return DRAG_SPEED_DEFAULT;
+  const n = Number(v);
+  if (!isFinite(n) || n < 0) return DRAG_SPEED_DEFAULT;
+  return Math.max(0, Math.min(500, n <= 0.5 ? Math.round(n * 1000) : Math.round(n)));
+}
+function readSettingDragSpeed() {
+  try { return parseDragSpeed(localStorage.getItem(SETTING_DRAG_SPEED_KEY)); }
+  catch (e) { return DRAG_SPEED_DEFAULT; }
+}
+function writeSettingDragSpeed(ms) {
+  try { localStorage.setItem(SETTING_DRAG_SPEED_KEY, String(ms)); } catch (e) { /* 忽略 */ }
+}
+function formatDragSpeed(ms) {
+  return (ms % 10 === 0 ? (ms / 1000).toFixed(2) : (ms / 1000).toFixed(3)) + "s";
+}
+function describeDragSpeed(ms) {
+  return ms === 0 ? "无动画" : ms <= 120 ? "利落" : ms <= 220 ? "均衡" : ms <= 320 ? "柔和" : ms <= 420 ? "舒缓" : "从容";
+}
+function squeezeTransition() {
+  const ms = readSettingDragSpeed();
+  return ms === 0 ? "none" : `transform ${formatDragSpeed(ms)} ${DRAG_SPEED_EASING}`;
+}
+function applyDragShadow() {
+  document.body.dataset.dragShadow = readSettingDragShadow();
+}
+function syncDragSpeedUI() {
+  const ms = readSettingDragSpeed();
+  const range = $("#settingDragSpeed");
+  range.value = String(ms);
+  $("#settingDragSpeedValue").textContent = formatDragSpeed(ms) + " " + describeDragSpeed(ms) + (ms === DRAG_SPEED_DEFAULT ? " · 推荐" : "");
+  const nearest = Math.round(ms / 50) * 50;
+  Array.from($("#settingDragSpeedTicks").children).forEach(el => {
+    el.classList.toggle("on", Number(el.dataset.ms) === nearest);
+  });
+}
+function commitDragSpeed(ms) {
+  writeSettingDragSpeed(ms);
+  syncDragSpeedUI();
+  if (squeezeState && squeezeState.index >= 0) {
+    const trans = squeezeTransition();
+    squeezeState.originalNodes.forEach(el => { el.style.transition = trans; });
+  }
+}
+// 生成 11 条刻度，仅 0.15–0.40 六处为可点击标记点
+(function initDragSpeedTicks() {
+  const container = $("#settingDragSpeedTicks");
+  for (let i = 0; i <= DRAG_SPEED_TICK_COUNT; i++) {
+    const ms = i * 50, isMark = DRAG_SPEED_MARKS.indexOf(ms) >= 0;
+    const el = document.createElement("div");
+    el.className = "setting-speed-tick" + (isMark ? " major" : "") + (ms === DRAG_SPEED_DEFAULT ? " rec" : "");
+    el.style.left = `calc(8px + (100% - 16px) * ${i / DRAG_SPEED_TICK_COUNT})`;
+    el.dataset.ms = ms;
+    if (isMark) {
+      const label = document.createElement("span");
+      label.textContent = (ms / 1000).toFixed(2);
+      el.appendChild(label);
+      el.addEventListener("click", () => commitDragSpeed(ms));
+    }
+    container.appendChild(el);
+  }
+})();
+$("#settingDragSpeed").addEventListener("input", (e) => {
+  const raw = Number(e.target.value);
+  const near = DRAG_SPEED_MARKS.find(m => Math.abs(raw - m) <= DRAG_SPEED_SNAP_MS);
+  commitDragSpeed(near !== undefined ? near : raw);
+});
+applyDragShadow();
+$("#settingDragShadow").value = readSettingDragShadow();
+syncDragSpeedUI();
+
+/** 按拖起时快照的恒定槽位命中卡片（排除源卡，含间隙容差），多个命中取中心最近者 */
+function hitCardInList(x, y, pad) {
+  if (!squeezeState) return null;
+  const { originalNodes, originRects, dragEl } = squeezeState;
+  const hits = originalNodes.filter(el => {
+    if (el === dragEl) return false;
+    const r = originRects.get(el);
+    return r && x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+  });
+  if (!hits.length) return null;
+  return hits.sort((a, b) => {
+    const ra = originRects.get(a), rb = originRects.get(b);
+    return Math.hypot(x - (ra.left + ra.width / 2), y - (ra.top + ra.height / 2))
+      - Math.hypot(x - (rb.left + rb.width / 2), y - (rb.top + rb.height / 2));
+  })[0];
+}
+
+/** 四向彩色边缘线：上/下横线、左/右竖线 */
+function edgeClass(axis, before) {
+  return axis === "y" ? (before ? "edge-top" : "edge-bottom") : (before ? "edge-left" : "edge-right");
+}
+
+/** 拖拽键：文件夹 / 收藏 */
+function itemDropKey(el) {
+  return el.classList.contains("folder-card") ? el.dataset.folderId : el.dataset.id;
+}
+
+
+/** 退出挤压预览：清位移，保留拖拽状态以便继续拖到其他插入点 */
 function clearSqueeze() {
-  if (!squeezeState) return;
-  const { dragEl, originalNodes } = squeezeState;
+  if (!squeezeState || squeezeState.preserveVisual) return;
+  const { dragEl } = squeezeState;
   squeezeState.index = -1;
   if (dragEl) dragEl.classList.remove("drag-gap");
-  const list = $("#bookmarkList");
-  originalNodes.forEach(el => { if (el.parentNode === list) list.appendChild(el); });
-  list.querySelectorAll(".bookmark-item").forEach(el => {
+  $("#bookmarkList").querySelectorAll(".bookmark-item").forEach(el => {
     el.style.transition = "";
     el.style.transform = "";
   });
 }
 
-/** 落位时释放挤压状态：保留预览顺序，避免排序重绘前闪回原顺序 */
+/** 落位时释放挤压状态：保留视觉让位，避免排序重绘前闪回原顺序 */
 function finishSqueeze() {
   if (!squeezeState) return;
   const { dragEl } = squeezeState;
-  squeezeState = null;
-  if (dragEl) dragEl.classList.remove("drag-gap", "dragging");
-  $("#bookmarkList").querySelectorAll(".bookmark-item").forEach(el => {
-    el.style.transition = "";
-    el.style.transform = "";
-  });
+  squeezeState.preserveVisual = true;
+  if (dragEl) dragEl.classList.remove("drag-gap", "dragging", "drag-source-hidden");
 }
 
 /** 拖拽结束：彻底释放挤压状态 */
@@ -2613,7 +2786,7 @@ function resetSqueeze() {
   squeezeState = null;
 }
 
-/** 读取不受 FLIP transform 影响的布局矩形，用于稳定的拖拽命中判定 */
+/** 读取不受 transform 影响的布局矩形，用于拖起时快照恒定槽位 */
 function layoutRect(el) {
   const r = el.getBoundingClientRect();
   const tf = getComputedStyle(el).transform;
@@ -2628,108 +2801,104 @@ function layoutRect(el) {
   } catch (e) { return r; }
 }
 
-/** 把被拖卡片临时挪到插入位化为虚线空位，其余卡片用 FLIP 平滑让位 */
-function applySqueeze(insertIndex) {
+/** 拖动期不搬 DOM：只按最终顺序给所有卡片写视觉位移，源卡化为插入位影子 */
+function applySqueeze(insertAt) {
   if (!squeezeState || !squeezeState.dragEl) return false;
-  const { dragEl } = squeezeState;
-  if (insertIndex === squeezeState.index) return true;
-  const list = $("#bookmarkList");
-  const nodes = Array.from(list.querySelectorAll(".bookmark-item"));
-  if (!nodes.includes(dragEl)) return false;
-  // 先记下当前视觉位置（含正在播放的动画插值），保证连续切换时画面不跳变
-  const prev = new Map(nodes.map(el => [el, el.getBoundingClientRect()]));
-  // 冻结过渡与位移，使随后的 getBoundingClientRect 返回纯布局位置
-  nodes.forEach(el => { el.style.transition = "none"; el.style.transform = ""; });
-  const rest = nodes.filter(el => el !== dragEl);
-  const at = Math.max(0, Math.min(insertIndex, rest.length));
-  const beforeNode = rest[at] || null;
-  list.insertBefore(dragEl, beforeNode);
+  const { dragEl, originalNodes, slots } = squeezeState;
+  const at = Math.max(0, Math.min(insertAt, originalNodes.length - 1));
+  if (at === squeezeState.index) return true;
+  const finalOrder = originalNodes.filter(el => el !== dragEl);
+  finalOrder.splice(at, 0, dragEl);
+  const targetIdx = new Map();
+  finalOrder.forEach((el, k) => targetIdx.set(el, k));
+  const trans = squeezeTransition();
+  originalNodes.forEach((el, m) => {
+    const from = slots[m], to = slots[targetIdx.get(el)];
+    if (!from || !to) return;
+    const dx = to.left - from.left, dy = to.top - from.top;
+    el.style.transition = trans;
+    el.style.transform = (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)
+      ? `translate3d(${dx}px, ${dy}px, 0)` : "";
+  });
   dragEl.classList.add("drag-gap");
   squeezeState.index = at;
-  // FLIP：反置到旧视觉位置，再在下一帧平滑过渡到新布局位置
-  nodes.forEach(el => {
-    const p = prev.get(el);
-    if (!p) return;
-    const n = el.getBoundingClientRect();
-    const dx = p.left - n.left, dy = p.top - n.top;
-    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
-    el.style.transform = `translate(${dx}px, ${dy}px)`;
-    requestAnimationFrame(() => {
-      if (!squeezeState || squeezeState.index < 0) return; // 已落位/撤销，不覆写样式
-      el.style.transition = SQUEEZE_TRANSITION;
-      el.style.transform = "";
-    });
-  });
   return true;
 }
 
-// 右侧展示区：文件夹卡片 / 空白处（= 当前目录）作为放置目标
+// 右侧展示区：恒定槽位命中（源卡不挡路）+ 每卡双落点 + 四向彩色边缘线
 $("#bookmarkList").addEventListener("dragover", (e) => {
   if (!dragData) return;
-  // 挤压预览期间按布局矩形判定命中卡片，避免 FLIP 动画位移让固定指针反复落到空白处
-  const cards = Array.from($("#bookmarkList").querySelectorAll(".bookmark-item"));
-  let itemEl = squeezeState && squeezeState.index >= 0
-    ? cards.find(el => {
-        const r = layoutRect(el);
-        return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-      }) || null
-    : e.target.closest(".bookmark-item");
-  // 指针停在虚线空位上沿用当前放置计划，避免挤压状态来回跳动
-  if (squeezeState && itemEl === squeezeState.dragEl && listDropPlan && listDropPlan.mode === "reorder") {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    return;
-  }
-  // 指针落在网格空隙或让出的空白区（仍在列表内）时保持当前挤压点，不撤销预览
-  if (squeezeState && squeezeState.index >= 0 && !itemEl) {
-    const lr = $("#bookmarkList").getBoundingClientRect();
-    if (e.clientX >= lr.left && e.clientX <= lr.right && e.clientY >= lr.top && e.clientY <= lr.bottom) {
+  const x = e.clientX, y = e.clientY;
+  const st = squeezeState;
+  const nodes = st ? st.originalNodes : Array.from($("#bookmarkList").querySelectorAll(".bookmark-item"));
+  const dragEl = st ? st.dragEl : null;
+  // 拖动期按拖起时快照的恒定槽位命中，源卡不参与命中；树拖入走事件目标兜底
+  const itemEl = st ? hitCardInList(x, y, HIT_PAD) : (e.target.closest(".bookmark-item") || null);
+  // 指针停在网格空隙时沿用当前插入点，避免快速拖动掠过间隙时清空挤压
+  if (!itemEl || itemEl === dragEl) {
+    if (st && st.index >= 0) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
-      return;
+    }
+    return;
+  }
+  const isFolder = itemEl.classList.contains("folder-card");
+  const targetId = isFolder ? itemEl.dataset.folderId : itemEl.dataset.id;
+  let plan = null, el = itemEl, axis = null, edgeBefore = null, insertAt = null;
+  if (!dragBatch && targetId && targetId !== dragData.id) {
+    const rect = st ? st.originRects.get(itemEl) : layoutRect(itemEl);
+    const relX = (x - rect.left) / rect.width;
+    const relY = (y - rect.top) / rect.height;
+    const rest = nodes.filter(node => node !== dragEl);
+    const idx = rest.indexOf(itemEl);
+    if (isFolder) {
+      // 文件夹卡片：上下或左右 24% 边缘触发排序，中间 = 移入该文件夹
+      if (relY < 0.24 || relX < 0.24) {
+        axis = relY < 0.24 ? "y" : "x";
+        plan = { mode: "reorder", targetId, before: true, axis };
+        insertAt = idx; edgeBefore = true;
+      } else if (relY > 0.76 || relX > 0.76) {
+        axis = relY > 0.76 ? "y" : "x";
+        plan = { mode: "reorder", targetId, before: false, axis };
+        insertAt = idx + 1; edgeBefore = false;
+      }
+    } else if (st) {
+      // 收藏卡片：按恒定槽位 + 指针位移方向定插前/插后，同一张卡有前后两个落点；
+      // 与已挤压次数、当前空位位置无关，左右/上下对称，反向拖动即在同卡切换落点
+      const dx = x - st.lastX, dy = y - st.lastY;
+      const dirX = Math.abs(dx) >= 1.5 ? (dx < 0 ? -1 : 1) : st.dirX;
+      const dirY = Math.abs(dy) >= 1.5 ? (dy < 0 ? -1 : 1) : (st.dirY || (y < st.originCenterY ? -1 : 1));
+      st.dirX = dirX; st.dirY = dirY;
+      const targetCenterY = rect.top + rect.height / 2;
+      const crossRow = Math.abs(targetCenterY - st.originCenterY) > rect.height * 0.5;
+      axis = crossRow ? "y" : "x";
+      const before = crossRow ? dirY < 0 : dirX < 0;
+      insertAt = idx + (before ? 0 : 1);
+      edgeBefore = before;
+      plan = { mode: "reorder", targetId: itemDropKey(itemEl), before, axis };
+    } else {
+      // 目录树拖入等无本地被拖卡片：插到目标之后
+      axis = "x";
+      insertAt = idx + 1;
+      edgeBefore = false;
+      plan = { mode: "reorder", targetId, before: false, axis };
     }
   }
-  let plan = null, el;
-  if (itemEl) {
-    const isFolder = itemEl.classList.contains("folder-card");
-    const targetId = isFolder ? itemEl.dataset.folderId : itemEl.dataset.id;
-    // 单条目拖拽 + 悬停卡片左右半区 / 边缘 → 混排排序（文件夹与收藏可交叉）
-    if (!dragBatch && targetId && targetId !== dragData.id) {
-      const rect = layoutRect(itemEl);
-      const relX = (e.clientX - rect.left) / rect.width;
-      const relY = (e.clientY - rect.top) / rect.height;
-      if (isFolder) {
-        // 文件夹卡片：左右 25% 或上下 25% 边缘触发排序，中间 = 移入该文件夹
-        if (relX < 0.25 || relY < 0.25) plan = { mode: "reorder", targetId, before: true };
-        else if (relX > 0.75 || relY > 0.75) plan = { mode: "reorder", targetId, before: false };
-      } else {
-        // 收藏卡片：水平半区判定（左半插前 / 右半插后），无死区
-        plan = { mode: "reorder", targetId, before: relX < 0.5 };
-      }
-    }
-    if (!plan) {
-      // 中间区域：文件夹卡片 = 移入该文件夹；收藏卡片 = 不作为放置目标
-      if (!isFolder) { listDropPlan = null; clearSqueeze(); clearDropHighlights(); return; }
-      plan = { mode: "into", targetId: itemEl.dataset.folderId };
-    }
-    el = itemEl;
-  } else {
-    // 空白处 = 当前目录
-    plan = { mode: "into", targetId: currentFolderId };
-    el = $("#bookmarkList");
+  if (!plan) {
+    // 文件夹卡片中间区域 = 移入该文件夹；收藏卡片不作为放置目标
+    if (!isFolder) { listDropPlan = null; clearSqueeze(); clearDropHighlights(); return; }
+    plan = { mode: "into", targetId: itemEl.dataset.folderId };
   }
   if (!isValidDropTarget(plan.targetId)) { listDropPlan = null; clearSqueeze(); clearDropHighlights(); return; }
   listDropPlan = plan;
+  if (st) { st.lastX = x; st.lastY = y; }
   e.preventDefault();
   e.dataTransfer.dropEffect = "move";
   clearDropHighlights();
   if (plan.mode === "reorder") {
-    const rest = Array.from($("#bookmarkList").querySelectorAll(".bookmark-item"))
-      .filter(node => !squeezeState || node !== squeezeState.dragEl);
-    const idx = rest.indexOf(itemEl);
-    // 挤压空位生效时不画指示线；从树拖入等无被拖卡片时退回左/右指示线
-    if (idx < 0 || !applySqueeze(idx + (plan.before ? 0 : 1))) {
-      el.classList.add(plan.before ? "drop-before" : "drop-after");
+    if (insertAt !== null && axis && edgeBefore !== null) itemEl.classList.add(edgeClass(axis, edgeBefore));
+    if (insertAt === null || !applySqueeze(insertAt)) {
+      if (insertAt === null) el.classList.add(plan.before ? "drop-before" : "drop-after");
     }
   } else {
     clearSqueeze();
@@ -2750,7 +2919,7 @@ $("#bookmarkList").addEventListener("drop", (e) => {
   if (!dragData) return;
   const plan = listDropPlan;
   e.preventDefault();
-  finishSqueeze(); // 清样式但保留挤压预览顺序：排序重绘前不闪回原顺序
+  finishSqueeze(); // 保留视觉让位，等排序重绘新顺序，避免闪回
   if (plan && plan.mode === "reorder") {
     reorderInList(dragData.id, dragData.type, plan.targetId, plan.before)
       .then(ok => { if (ok === false) renderBookmarks(); });
@@ -3352,16 +3521,24 @@ function writeSettingJumpImport(val) {
   } catch (e) { /* 忽略 */ }
 }
 
-// 打开设置弹窗：回填当前复选框状态
+// 打开设置弹窗：回填当前复选框与下拉选项状态
 $("#btnSettings").addEventListener("click", () => {
   $("#settingJumpImport").checked = readSettingJumpImport();
   $("#settingFooterAlways").checked = readSettingFooterAlways();
+  $("#settingDragShadow").value = readSettingDragShadow();
+  syncDragSpeedUI();
   $("#settingsModal").classList.add("show");
 });
 
 // 复选框变化即时保存（关闭弹窗即生效）
 $("#settingJumpImport").addEventListener("change", (e) => {
   writeSettingJumpImport(e.target.checked);
+});
+
+// 拖拽影子与让位速度即时保存并生效
+$("#settingDragShadow").addEventListener("change", (e) => {
+  writeSettingDragShadow(e.target.value);
+  applyDragShadow();
 });
 
 // 关闭设置弹窗
