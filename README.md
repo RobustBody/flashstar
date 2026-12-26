@@ -55,6 +55,14 @@ Chrome / 其他 Chromium 用户：
 
 如果 FlashStar 对你有帮助，欢迎在 [爱发电](https://afdian.com/a/RobustBody) 支持后续开发与维护。
 
+## 鸣谢名单
+
+感谢这些朋友们在爱发电对我的支持
+
+<!-- SPONSORS:START -->
+- 爱发电用户_8168a
+<!-- SPONSORS:END -->
+
 ## 许可证
 
 本项目采用 [GNU General Public License v3.0](LICENSE) 开源，并附加了依据 GPL-3.0 第 7 条的「商标与品牌保留」条款。
