@@ -419,8 +419,12 @@ body[data-drag-shadow="none"] .bookmark-item.drag-source-hidden {
   border-color: transparent;
   background: transparent;
 }
-/* 切到「移入文件夹」：源卡影子从插入位飞向目标文件夹并淡出，不回原位 */
-body[data-drag-shadow] .bookmark-item.into-merge { opacity: 0; }
+/* 切到「移入文件夹」：源卡影子从插入位飞向目标文件夹并淡出，不回原位。
+   位移由 CSS 变量托管并加 !important，任何后续清空内联 transform 的路径都拉不回影子 */
+body[data-drag-shadow] .bookmark-item.into-merge {
+  opacity: 0;
+  transform: translate3d(var(--fs-merge-x, 0px), var(--fs-merge-y, 0px), 0) scale(.86) !important;
+}
 /* 拖拽跟手卡片：清晰实体跟随指针，替代浏览器默认半透明幽灵图 */
 .drag-ghost-follow {
   position: fixed !important;

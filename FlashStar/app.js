@@ -726,10 +726,18 @@ function scheduleExternalReload() {
   if (!bookmarkWriteSupported) return; // 本地整理模式：不要用浏览器数据覆盖本地修改
   if (syncing || Date.now() < selfSyncUntil) return;
   clearTimeout(externalReloadTimer);
-  externalReloadTimer = setTimeout(() => {
+  let tries = 0;
+  // 拖拽进行中不重建卡片 DOM，否则飞入/淡出的源卡影子会被新节点替换回原位；
+  // 等拖拽结束后补一次刷新，最多延后 2 秒以免异常状态下数据长期不更新
+  const tryReload = () => {
+    if (dragData && tries++ < 10) {
+      externalReloadTimer = setTimeout(tryReload, 200);
+      return;
+    }
     if (document.querySelector(".inline-input")) return;
     reloadFromBrowser().catch(err => console.warn("[bookmarks] 重新读取失败", err));
-  }, 400);
+  };
+  externalReloadTimer = setTimeout(tryReload, 400);
 }
 if (BM) {
   ["onCreated", "onChanged", "onRemoved", "onMoved"].forEach(ev => {
@@ -738,6 +746,7 @@ if (BM) {
 }
 
 /* ---------- 状态 ---------- */
+let pendingRenderWhileDragging = false; // 拖拽中被拦下的重绘请求，结束时补一次
 const ROOT_ID = "__ROOT__";   // 左侧"根目录"行的 DOM id；数据层仍用 null 表示根目录
 let currentFolderId = null;   // 当前选中的文件夹 id（null = 根"收藏夹"）
 let gridCols = 4;             // 网格列数（行数不限制，全部渲染）
@@ -1641,6 +1650,9 @@ function currentItems() {
 }
 
 function renderBookmarks() {
+  // 拖拽进行中不重建卡片 DOM：挤压让位、飞入淡出都依赖拖起时的那一批节点，
+  // 任何路径（外部书签重载等）在此时重绘都会让影子占位瞬移回原位
+  if (dragData) { pendingRenderWhileDragging = true; return; }
   normalizeOrder(); // 渲染前保证顺序表覆盖当前所有子节点
   const list = $("#bookmarkList");
   const tip = $("#emptyTip");
@@ -2342,6 +2354,7 @@ function clearDropHighlights() {
 }
 
 function clearDragState() {
+  const keepIntoMerge = dropIntoPending || !!(squeezeState && squeezeState.preserveVisual);
   dragData = null;
   dragBatch = null;
   treeDropPlan = null;
@@ -2349,8 +2362,16 @@ function clearDragState() {
   endDragGhost();
   resetSqueeze();
   clearDropHighlights();
-  document.querySelectorAll(".dragging, .drag-source-hidden, .into-merge")
-    .forEach(el => el.classList.remove("dragging", "drag-source-hidden", "into-merge"));
+  document.querySelectorAll(".dragging, .drag-source-hidden, .into-merge").forEach(el => {
+    el.classList.remove("dragging", "drag-source-hidden");
+    // 放进文件夹的 drop 保留 into-merge 淡出态直到重绘，避免影子瞬间显形或弹回原位
+    if (!keepIntoMerge) el.classList.remove("into-merge");
+  });
+  // 拖拽中被拦下的重绘请求延后到状态清理完成再执行，避免打断飞入淡出
+  if (pendingRenderWhileDragging) {
+    pendingRenderWhileDragging = false;
+    setTimeout(() => renderBookmarks(), 0);
+  }
 }
 
 /** 移动收藏到目标文件夹 */
@@ -2763,34 +2784,55 @@ function itemDropKey(el) {
 
 
 let squeezeReleaseTimer = null;
+let dropIntoPending = false; // drop 已判为移入文件夹：重绘前保留飞入淡出态，不受 dragend 二次清理影响
 
-/** 切换为「放进文件夹」时：源卡影子从插入位平滑移向目标文件夹并淡出，其余卡片归位 */
+/** 移除飞入态的 CSS 变量，避免残留影响下一次拖拽 */
+function clearMergeVars(el) {
+  if (!el) return;
+  el.style.removeProperty("--fs-merge-x");
+  el.style.removeProperty("--fs-merge-y");
+}
+
+/** 切换为「放进文件夹」时：源卡影子从插入位平滑移向目标文件夹并淡出，其余卡片保持让位 */
 function releaseSqueeze(targetEl) {
-  if (!squeezeState || squeezeState.preserveVisual || squeezeState.releasing) return;
+  if (!squeezeState || squeezeState.preserveVisual) return;
   const { dragEl, originalNodes, slots, originIndex } = squeezeState;
+  // 已处于飞入态时，无新目标或目标不变都不打断：重新计算会把源卡 transform 清零，
+  // 让影子从插入位平滑滑回原槽位（历史上「触发移入影子跑回原位」的根因）
+  if (squeezeState.releasing && (!targetEl || squeezeState.intoTarget === targetEl)) return;
+  // 没有可汇入的目标槽位时保持当前挤压/飞入态：不进入飞入、也不归零源卡位移
+  const targetIdx = targetEl ? originalNodes.indexOf(targetEl) : -1;
+  if (targetIdx < 0) return;
   if (squeezeState.index < 0) return;
   squeezeState.index = -1;
   squeezeState.releasing = true;
+  squeezeState.intoTarget = targetEl;
   const trans = squeezeTransition();
   const ms = readSettingDragSpeed();
   const from = slots[originIndex];
-  const targetIdx = targetEl ? originalNodes.indexOf(targetEl) : -1;
-  const to = targetIdx >= 0 ? slots[targetIdx] : null;
+  const to = slots[targetIdx];
   $("#bookmarkList").querySelectorAll(".bookmark-item").forEach(el => {
     el.style.transition = trans;
     if (el === dragEl && to && from) {
-      // 从当前插入位飞向目标文件夹槽位并轻微缩小，表达「这张卡将被收进该文件夹」
-      el.style.transform = `translate3d(${to.left - from.left + 12}px, ${to.top - from.top + 10}px, 0) scale(.86)`;
-    } else {
-      el.style.transform = "";
+      // 从当前插入位飞向目标文件夹槽位并轻微缩小，表达「这张卡将被收进该文件夹」。
+      // 位移同时写入 CSS 变量，由 .into-merge 的 !important 规则托管：
+      // 后续任何路径清空内联 transform 都不会让影子滑回原槽位。
+      const mx = to.left - from.left + 12, my = to.top - from.top + 10;
+      el.style.setProperty("--fs-merge-x", mx + "px");
+      el.style.setProperty("--fs-merge-y", my + "px");
+      el.style.transform = `translate3d(${mx}px, ${my}px, 0) scale(.86)`;
     }
+    // 其余卡片保持当前让位，不在此处归位：一旦清 transform，它们会带过渡滑回 DOM 槽位，
+    // 让出的空白从插入位回填到源卡原始槽位，观感就是「一触发移入，影子占位飞回原位」。
+    // 让位一直保留到 drop 重绘（或切回排序时由 applySqueeze 重新计算）。
   });
   if (dragEl) dragEl.classList.add("into-merge");
   clearTimeout(squeezeReleaseTimer);
   squeezeReleaseTimer = setTimeout(() => {
     $("#bookmarkList").querySelectorAll(".bookmark-item").forEach(el => {
       el.style.transition = "";
-      if (el === dragEl) el.style.transform = "";
+      // 飞入态影子与其余卡片的让位都保留，等重绘统一替换；
+      // 在此清零会让影子或空白占位在定时器到期时弹回源卡原位
     });
     squeezeReleaseTimer = null;
   }, ms + 80);
@@ -2821,8 +2863,14 @@ function finishSqueeze() {
 function resetSqueeze() {
   clearSqueeze();
   if (squeezeReleaseTimer) { clearTimeout(squeezeReleaseTimer); squeezeReleaseTimer = null; }
-  $("#bookmarkList").querySelectorAll(".bookmark-item.into-merge").forEach(el => {
-    el.classList.remove("into-merge");
+  // drop 后紧随的 dragend 会再次调用 clearDragState：此时状态已清理，
+  // 不再二次清零 transform，避免飞入态影子在重绘前弹回源卡原位
+  if (!squeezeState) return;
+  // 放进文件夹的 drop 已标记保留视觉：等重绘自然替换 DOM，不让影子先弹回原位
+  if (dropIntoPending || squeezeState.preserveVisual) { squeezeState = null; return; }
+  $("#bookmarkList").querySelectorAll(".bookmark-item.into-merge, .bookmark-item.drag-gap").forEach(el => {
+    el.classList.remove("into-merge", "drag-gap");
+    clearMergeVars(el);
     el.style.transition = "";
     el.style.transform = "";
   });
@@ -2845,19 +2893,32 @@ function layoutRect(el) {
 }
 
 /** 拖动期不搬 DOM：只按最终顺序给所有卡片写视觉位移，源卡化为插入位影子 */
-function applySqueeze(insertAt) {
+function applySqueeze(insertAt, folderEdge) {
   if (!squeezeState || !squeezeState.dragEl) return false;
   if (squeezeReleaseTimer) { clearTimeout(squeezeReleaseTimer); squeezeReleaseTimer = null; }
+  // 从「放进文件夹」的飞入淡出态回摆到排序时：其他卡片照常恢复让位与边缘线，
+  // 但源卡影子保持飞入淡出态，不再写新的挤压位移、也不拆掉 into-merge。
+  // 否则影子会从文件夹位置滑回插入位，或残留缩放的飞入位移后重新显形。
+  const wasReleasing = squeezeState.releasing;
   squeezeState.releasing = false;
-  const { dragEl, originalNodes, slots } = squeezeState;
+  squeezeState.intoTarget = null;
+  const { dragEl, originalNodes, slots, originIndex } = squeezeState;
   const at = Math.max(0, Math.min(insertAt, originalNodes.length - 1));
   if (at === squeezeState.index) return true;
+  // 命中文件夹 24% 边缘、且插入位跨行/跨列大幅切换时，源卡影子保持在当前挤压位：
+  // 否则会先滑回行首插入位、再飞向文件夹，形成两段式「影子跑回去」的观感。
+  const prevSlot = slots[squeezeState.index >= 0 ? squeezeState.index : originIndex];
+  const nextSlot = slots[at];
+  const keepSrc = !!folderEdge && prevSlot && nextSlot && (
+    Math.abs(nextSlot.left - prevSlot.left) > (nextSlot.width || 0) * 0.9 ||
+    Math.abs(nextSlot.top - prevSlot.top) > (nextSlot.height || 0) * 0.9);
   const finalOrder = originalNodes.filter(el => el !== dragEl);
   finalOrder.splice(at, 0, dragEl);
   const targetIdx = new Map();
   finalOrder.forEach((el, k) => targetIdx.set(el, k));
   const trans = squeezeTransition();
   originalNodes.forEach((el, m) => {
+    if (el === dragEl && (keepSrc || wasReleasing)) return;
     const from = slots[m], to = slots[targetIdx.get(el)];
     if (!from || !to) return;
     const dx = to.left - from.left, dy = to.top - from.top;
@@ -2865,7 +2926,10 @@ function applySqueeze(insertAt) {
     el.style.transform = (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5)
       ? `translate3d(${dx}px, ${dy}px, 0)` : "";
   });
-  dragEl.classList.remove("into-merge");
+  if (!wasReleasing) {
+    dragEl.classList.remove("into-merge");
+    clearMergeVars(dragEl);
+  }
   dragEl.classList.add("drag-gap");
   squeezeState.index = at;
   return true;
@@ -2933,6 +2997,14 @@ $("#bookmarkList").addEventListener("dragover", (e) => {
   if (!plan) {
     // 文件夹卡片中间区域 = 移入该文件夹；收藏卡片不作为放置目标
     if (!isFolder) { listDropPlan = null; releaseSqueeze(); clearDropHighlights(); return; }
+    // 恒定槽位命中在卡片被挤压让位后可能落在视觉空白区：
+    // 移入必须指针确实位于该文件夹当前视觉位置，否则沿用当前插入点、不触发飞入
+    const vr = itemEl.getBoundingClientRect();
+    if (x < vr.left - HIT_PAD || x > vr.right + HIT_PAD || y < vr.top - HIT_PAD || y > vr.bottom + HIT_PAD) {
+      if (listDropPlan && listDropPlan.mode === "into") listDropPlan = null;
+      if (st && st.index >= 0) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }
+      return;
+    }
     plan = { mode: "into", targetId: itemEl.dataset.folderId };
   }
   if (!isValidDropTarget(plan.targetId)) { listDropPlan = null; releaseSqueeze(); clearDropHighlights(); return; }
@@ -2943,7 +3015,7 @@ $("#bookmarkList").addEventListener("dragover", (e) => {
   clearDropHighlights();
   if (plan.mode === "reorder") {
     if (insertAt !== null && axis && edgeBefore !== null) itemEl.classList.add(edgeClass(axis, edgeBefore));
-    if (insertAt === null || !applySqueeze(insertAt)) {
+    if (insertAt === null || !applySqueeze(insertAt, isFolder)) {
       if (insertAt === null) el.classList.add(plan.before ? "drop-before" : "drop-after");
     }
   } else {
@@ -2970,7 +3042,16 @@ $("#bookmarkList").addEventListener("drop", (e) => {
     reorderInList(dragData.id, dragData.type, plan.targetId, plan.before)
       .then(ok => { if (ok === false) renderBookmarks(); });
   } else {
-    performDrop(plan ? plan.targetId : currentFolderId);
+    // 放进文件夹：保留飞入淡出视觉直到重绘，避免同步 clearDragState 让空位弹回源卡原位
+    dropIntoPending = true;
+    if (squeezeState) squeezeState.preserveVisual = true;
+    performDrop(plan ? plan.targetId : currentFolderId).then(() => {
+      dropIntoPending = false;
+      renderBookmarks();
+      // 重绘后兜底清掉可能残留的影子类，避免个别内核未派发 dragend 时留下空白轮廓
+      document.querySelectorAll(".drag-gap, .into-merge, .drag-source-hidden")
+        .forEach(el => el.classList.remove("drag-gap", "into-merge", "drag-source-hidden"));
+    });
   }
   clearDragState();
 });
