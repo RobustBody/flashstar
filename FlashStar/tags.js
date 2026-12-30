@@ -856,22 +856,24 @@
     });
   }
 
-  /* ---------- 包装：卡片渲染 ---------- */
-  var origBuild = window.buildBookmarkItem;
-  window.buildBookmarkItem = function (bm, path) {
+  /* ---------- 渲染钩子：由框架统一包装核心函数，可卸载还原 ---------- */
+  function installHooks(ctx) {
+    ctx.hooks.wrap('buildBookmarkItem', function (origBuild) {
+      return function (bm, path) {
     var li = origBuild(bm, path);
     if (!isEnabled()) return li;               // 关闭时原样返回，零注入
     var info = li.querySelector('.bm-info');
     if (!info) return li;
     info.insertBefore(buildTagline(bm), info.firstChild);
     return li;
-  };
+      };
+    });
 
   /* ---------- 包装：标签感知搜索 ----------
      搜索词若纯粹由一个或多个 #标签 组成（如 "#视频" 或 "#视频 #动漫"），
      则按标签匹配（多标签为 AND）；否则完全走原搜索逻辑。 */
-  var origCurrent = window.currentItems;
-  window.currentItems = function () {
+    ctx.hooks.wrap('currentItems', function (origCurrent) {
+      return function () {
     if (!isEnabled()) return origCurrent();
     var kw = (typeof searchKeyword !== 'undefined' ? searchKeyword : '').trim();
     var hashParts = kw.match(/#([^\s#]+)/g);
@@ -898,32 +900,37 @@
       });
     });
     return items;
-  };
+      };
+    });
 
   /* ---------- 包装：渲染后刷新标签云 / 批量按钮 ---------- */
-  var origRender = window.renderBookmarks;
-  window.renderBookmarks = function () {
+    ctx.hooks.wrap('renderBookmarks', function (origRender) {
+      return function () {
     if (isEnabled()) renderTagCloud();
     else if (cloudEl && cloudEl.isConnected) { cloudEl.remove(); cloudEl = null; }
     updateBatchButtons();
     return origRender.apply(this, arguments);
-  };
-  var origSync = window.syncSelectionUI;
-  window.syncSelectionUI = function () {
+      };
+    });
+    ctx.hooks.wrap('syncSelectionUI', function (origSync) {
+      return function () {
     var r = origSync.apply(this, arguments);
     updateBatchButtons();
     return r;
-  };
+      };
+    });
+  }
 
   /* ---------- 设置里的「已忽略标签」折叠区 ---------- */
   var ignoredDetails = null;
+  var toggleHandler = null;
   function renderIgnoredSetting() {
     if (!ignoredDetails || !ignoredDetails.isConnected) return;
     var cnt = ignoredDetails.querySelector('.tags-ignored-count');
     var list = ignoredDetails.querySelector('.tags-ignored-list');
     if (!cnt || !list) return;
     var items = getIgnored();
-    var cb = document.getElementById('settingTagsCheck');
+    var cb = document.querySelector('[data-plugin-toggle="tags"]');
     var disabled = !!(cb && !cb.checked);
     cnt.textContent = '已忽略标签（' + items.length + '）';
     ignoredDetails.classList.toggle('is-disabled', disabled);
@@ -1000,39 +1007,20 @@
     input.focus();
   }
 
-  /* ---------- 设置开关（动态插入，不改设置弹窗的 HTML） ---------- */
-  function injectSetting() {
-    var body = document.querySelector('#settingsModal .modal-body');
-    if (!body || document.getElementById('settingTagsCheck')) return;
-    var box = document.createElement('div');
-    box.className = 'tags-setting-block';
-    box.innerHTML =
-      '<label class="setting-item tags-setting-main">' +
-      '<input type="checkbox" id="settingTagsCheck">' +
-      '<span class="setting-text-wrap">' +
-      '<span class="setting-text">标签功能（实验性）</span>' +
-      '<span class="setting-sub">开启后可在收藏名称里用 #标签 打标，卡片名称上方显示标签，输入 #标签 可按标签筛选；支持标签云点选、批量打标/去标、标签重命名与全局删除。标签仍保存在收藏名称中。</span>' +
-      '</span></label>' +
-      '<div class="tags-case-row">' +
-      '<span class="tags-case-label" title="关闭时 #Work 与 #work 视为同一个标签；开启后视为两个不同标签。">大小写匹配</span>' +
-      '<div class="tags-segment" role="group" aria-label="标签大小写匹配">' +
-      '<button type="button" class="tags-seg-btn" data-sensitive="0">不区分</button>' +
-      '<button type="button" class="tags-seg-btn" data-sensitive="1">区分</button>' +
-      '</div></div>' +
-      '<details class="tags-ignored-details">' +
-      '<summary class="tags-ignored-count"></summary>' +
-      '<div class="tags-ignored-list"></div>' +
-      '</details>';
-    // 放在「检查更新」上面，与另外两个功能开关归为一组，不落到更新检测下面
-    var update = body.querySelector('.update-check');
-    if (update) {
-      // 检查更新本身已有上边框（与下方折叠项同款 .usage-cheatsheet），不再额外插分隔线
-      body.insertBefore(box, update);
-    } else {
-      var cheat = body.querySelector('.usage-cheatsheet');
-      if (cheat) body.insertBefore(box, cheat); else body.appendChild(box);
-    }
-    var cb = document.getElementById('settingTagsCheck');
+  /* ---------- 插件子设置：总开关由框架生成，这里只注入自己的参数 ---------- */
+  function injectSubSettings(ctx) {
+    var box = ctx.ui.addRow('<div class="tags-setting-block">'
+      + '<div class="tags-case-row">'
+      + '<span class="tags-case-label" title="关闭时 #Work 与 #work 视为同一个标签；开启后视为两个不同标签。">大小写匹配</span>'
+      + '<div class="tags-segment" role="group" aria-label="标签大小写匹配">'
+      + '<button type="button" class="tags-seg-btn" data-sensitive="0">不区分</button>'
+      + '<button type="button" class="tags-seg-btn" data-sensitive="1">区分</button>'
+      + '</div></div>'
+      + '<details class="tags-ignored-details">'
+      + '<summary class="tags-ignored-count"></summary>'
+      + '<div class="tags-ignored-list"></div>'
+      + '</details></div>');
+    if (!box) return;
     var caseRow = box.querySelector('.tags-case-row');
     var caseBtns = box.querySelectorAll('.tags-seg-btn');
     ignoredDetails = box.querySelector('.tags-ignored-details');
@@ -1043,19 +1031,14 @@
         caseBtns[i].setAttribute('aria-pressed', active === sensitive ? 'true' : 'false');
       }
     }
-    // 标签功能关闭时，大小写选项与忽略名单也置灰，避免误以为还生效
+    // 插件关闭时，大小写选项与忽略名单置灰，避免误以为还生效
     function syncEnabledUI() {
-      caseRow.classList.toggle('is-disabled', !cb.checked);
-      for (var i = 0; i < caseBtns.length; i++) caseBtns[i].disabled = !cb.checked;
+      var cb = document.querySelector('[data-plugin-toggle="tags"]');
+      var off = !!(cb && !cb.checked);
+      caseRow.classList.toggle('is-disabled', off);
+      for (var i = 0; i < caseBtns.length; i++) caseBtns[i].disabled = off;
       renderIgnoredSetting();
     }
-    cb.checked = isEnabled();
-    cb.addEventListener('change', function () {
-      setEnabled(cb.checked);
-      renderBookmarks();
-      updateBatchButtons();
-      syncEnabledUI();
-    });
     for (var i = 0; i < caseBtns.length; i++) {
       caseBtns[i].addEventListener('click', function () {
         if (this.disabled) return;
@@ -1066,22 +1049,96 @@
         renderIgnoredSetting();
       });
     }
+    // 热切换：框架写入设置后派发事件；关闭态由 unmount 统一清理，此处只处理开启
+    toggleHandler = function (e) {
+      if (!e.detail || e.detail.id !== 'tags' || !isEnabled()) return;
+      syncEnabledUI();
+      rebuildTagIndex();
+      renderBookmarks();
+      updateBatchButtons();
+    };
+    document.addEventListener('fs:plugin-toggle', toggleHandler);
     syncCaseUI();
     syncEnabledUI();
   }
 
-  function boot() {
-    injectSetting();
-    ensureBatchButtons();
-    updateBatchButtons();
-    // app.js 的 init() 首次渲染发生在 tags.js 包装挂载之前，刷新后首次渲染不带标签。
-    // 这里补一次渲染，让已开启的标签功能在页面加载后立即生效。
-    if (isEnabled()) renderBookmarks();
-  }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot);
-  } else {
-    boot();
-  }
+  FS.register('tags', {
+    mount: function (ctx) {
+      injectSubSettings(ctx);
+      installHooks(ctx);
+      ensureBatchButtons();
+      updateBatchButtons();
+      // 框架在全部插件挂载后统一补一次渲染，此处包装已生效
+    },
+    unmount: function () {
+      if (toggleHandler) {
+        document.removeEventListener('fs:plugin-toggle', toggleHandler);
+        toggleHandler = null;
+      }
+      tagIndex = null;
+      if (cloudEl && cloudEl.isConnected) cloudEl.remove();
+      cloudEl = null;
+      hideIgnoreMenu();
+      var body = document.querySelector('[data-plugin-body="tags"]');
+      if (body) body.innerHTML = '';
+      ignoredDetails = null;
+      // 核心钩子已由框架还原，重绘后卡片自然回到无标签状态
+      if (typeof window.renderBookmarks === 'function') window.renderBookmarks();
+      ['tagsBatchTag', 'tagsBatchUntag'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.remove();
+      });
+    }
+  });
 
+  // 仅供自动化测试使用的桥接接口（demo 库验证用；不影响功能逻辑）
+  window.__tagsTest = {
+    parseTags: parseTags,
+    tagKey: tagKey,
+    isCaseSensitive: isCaseSensitive,
+    setCaseSensitive: function (v) {
+      setCaseSensitive(v);
+      rebuildTagIndex();
+      renderBookmarks();
+    },
+    testData: function () { return typeof data; },
+    getData: function () { return data; },
+    setSearch: function (v) { searchKeyword = v; },
+    currentItems: function () { return currentItems(); },
+    render: function () { renderBookmarks(); },
+    removeTag: function (bm, t) { return removeTag(bm, t); },
+    folderId: function () { return currentFolderId; },
+    // 二期
+    rebuildTagIndex: rebuildTagIndex,
+    cloudEntries: cloudEntries,
+    searchByTag: searchByTag,
+    selectedBookmarks: selectedBookmarks,
+    appendTagsTo: appendTagsTo,
+    removeTagsFrom: removeTagsFrom,
+    renameTagsIn: renameTagsIn,
+    globalRemoveTag: function (tag) { return removeTagsFrom(data.bookmarks.slice(), [tag]); },
+    toggleCloud: toggleCloud,
+    isCloudCollapsed: function () { return cloudCollapsed; },
+    cloudText: function () { return cloudEl ? cloudEl.textContent : ''; },
+    batchButtonsVisible: function () {
+      var a = document.getElementById('tagsBatchTag');
+      var b = document.getElementById('tagsBatchUntag');
+      return !!a && !!b && !a.hidden && !b.hidden;
+    },
+    // 忽略名单
+    getIgnored: getIgnored,
+    isIgnored: isIgnored,
+    addIgnoredTag: addIgnoredTag,
+    removeIgnoredTag: removeIgnoredTag,
+    ignoreTag: ignoreTag,
+    ignoredMenuVisible: function () {
+      return !!ignoreMenuEl && ignoreMenuEl.classList.contains('show');
+    },
+    ignoredMenuText: function () {
+      return ignoreMenuEl ? ignoreMenuEl.textContent : '';
+    },
+    ignoredDetailsText: function () {
+      return ignoredDetails ? ignoredDetails.textContent : '';
+    }
+  };
 })();

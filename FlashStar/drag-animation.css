@@ -1,0 +1,63 @@
+/* ============================================================
+   卡片挤压动画（正式插件）样式
+   由框架在插件启用时加载，位于 styles.css 之后；
+   对应 frame/移入文件夹影子反馈对比.html 的 .card 相关规则
+   ============================================================ */
+
+/* 原位影子三档：由 body 上的插件专属属性切换，卸载时一并清除 */
+body[data-fs-drag-shadow] .bookmark-item.drag-gap,
+body[data-fs-drag-shadow] .bookmark-item.drag-source-hidden {
+  opacity: 0;
+  border: 1.5px dashed transparent;
+  background: transparent;
+  box-shadow: none;
+  cursor: grabbing;
+}
+body[data-fs-drag-shadow] .bookmark-item.drag-gap > * { visibility: hidden; }
+body[data-fs-drag-shadow="content"] .bookmark-item.drag-gap,
+body[data-fs-drag-shadow="content"] .bookmark-item.drag-source-hidden,
+body[data-fs-drag-shadow="outline"] .bookmark-item.drag-gap,
+body[data-fs-drag-shadow="outline"] .bookmark-item.drag-source-hidden {
+  opacity: 1;
+  border-color: var(--primary);
+  background: var(--primary-light);
+}
+body[data-fs-drag-shadow="content"] .bookmark-item.drag-gap > * {
+  opacity: .7; visibility: visible;
+}
+/* 移入文件夹：源卡影子汇入目标文件夹并缩小淡出（三档下都不再显示轮廓） */
+body[data-fs-drag-shadow] .bookmark-item.drag-gap.into-merge { opacity: 0; }
+
+/* 目标高亮与边缘指示 */
+.bookmark-item.edge-left { box-shadow: inset 3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
+.bookmark-item.edge-right { box-shadow: inset -3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
+.bookmark-item.edge-top { box-shadow: inset 0 3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
+.bookmark-item.edge-bottom { box-shadow: inset 0 -3px 0 0 var(--primary), 0 0 0 1px var(--primary); }
+
+/* 跟手卡片 */
+.drag-ghost-follow {
+  position: fixed !important;
+  z-index: 9999 !important;
+  pointer-events: none !important;
+  opacity: .96 !important;
+  box-shadow: 0 12px 28px rgba(45, 70, 130, .22) !important;
+  transform: rotate(-1.5deg) scale(1.02);
+  transform-origin: center center;
+  cursor: grabbing !important;
+  transition: none !important;
+  margin: 0 !important;
+}
+
+/* ms 手动输入控件（滑杆与刻度样式为核心 styles.css 的通用样式） */
+.fs-drag-ms { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.fs-drag-ms input {
+  width: 78px; padding: 5px 7px; font-size: 12px; color: var(--text);
+  background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+}
+.fs-drag-ms input:focus { outline: none; border-color: var(--primary); }
+.fs-drag-ms-unit { font-size: 12px; color: var(--muted); }
+.fs-drag-ms button {
+  border: 1px solid var(--border); background: #fff; color: var(--text);
+  border-radius: 6px; padding: 5px 9px; font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.fs-drag-ms button:hover { border-color: var(--primary); color: var(--primary); }

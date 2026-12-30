@@ -1,0 +1,38 @@
+/* ============================================================
+   FlashStar 插件框架样式（框架自身，非插件资源）
+   由 FlashStar.html 静态引用，位于 styles.css 之后。
+   ============================================================ */
+
+/* 设置弹窗中的插件分组 */
+.fs-plugin-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 16px;
+}
+.fs-plugin-title {
+  font-size: 13px; font-weight: 600; color: var(--text);
+  padding: 12px 12px 8px;
+}
+.fs-plugin-empty { font-size: 12px; color: var(--muted); line-height: 1.5; padding: 0 12px 12px; }
+.fs-plugin-group + .fs-plugin-group {
+  border-top: 1px solid var(--border);
+  margin-top: 10px; padding-top: 10px;
+}
+.fs-plugin-group .setting-item { margin-bottom: 0; }
+/* 与 demo 的 .group-body 同为 12px 水平内边距，保证 500px 滑动杆在 600px 弹窗内完整呈现 */
+.fs-plugin-body {
+  padding: 10px 12px 6px;
+  margin-top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fs-plugin-body:empty { display: none; }
+/* 与 demo 的 .group-body .setting-row 一致：文字在左、下拉框靠最右 */
+.fs-plugin-body .setting-row { display: flex; align-items: center; gap: 8px; }
+.fs-plugin-body .setting-row .setting-text-wrap { flex: 1; }
+
+/* 通用文本样式：插件生成的子项不一定带 .setting-item 祖先 */
+.setting-text { font-size: 13px; color: var(--text); line-height: 1.5; }
+.setting-text-wrap { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.setting-sub { font-size: 12px; color: var(--muted); line-height: 1.5; }
